@@ -1,0 +1,13 @@
+# EmpowerOS Dark Theme — Catppuccin Mocha inspired
+# Name: empowerdark
+
+accent = "#89b4fa"
+bg = "#1e1e2e"
+surface0 = "#313244"
+overlay0 = "#6c7086"
+fg = "#cdd6f4"
+red = "#f38ba8"
+green = "#a6e3a1"
+yellow = "#f9e2af"
+blue = "#89b4fa"
+purple = "#cba6f7"

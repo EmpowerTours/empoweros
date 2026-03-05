@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ╔═══════════════════════════════════════╗
+# ║    EmpowerOS Server Setup             ║
+# ║  SSH hardening, zram, firewall        ║
+# ╚═══════════════════════════════════════╝
+
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+BLUE='\033[0;34m'
+YELLOW='\033[0;33m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+DIM='\033[2m'
+NC='\033[0m'
+
+log() { echo -e "${GREEN}[server]${NC} $1"; }
+warn() { echo -e "${RED}[server]${NC} $1"; }
+info() { echo -e "${BLUE}[server]${NC} $1"; }
+
+require_linux() {
+    if [[ "$OSTYPE" == "darwin"* ]]; then
+        warn "Server setup is for Linux only (macOS uses different tools)"
+        exit 1
+    fi
+}
+
+cmd_ssh() {
+    require_linux
+    log "Hardening SSH..."
+
+    local sshd_config="/etc/ssh/sshd_config"
+    if [ ! -f "$sshd_config" ]; then
+        warn "sshd_config not found. Install openssh-server first."
+        exit 1
+    fi
+
+    # Backup original
+    sudo cp "$sshd_config" "${sshd_config}.bak.$(date +%s)"
+
+    # Apply hardening
+    sudo tee /etc/ssh/sshd_config.d/empoweros-hardening.conf > /dev/null << 'EOF'
+# EmpowerOS SSH Hardening
+PermitRootLogin no
+PasswordAuthentication no
+PubkeyAuthentication yes
+MaxAuthTries 3
+ClientAliveInterval 300
+ClientAliveCountMax 2
+X11Forwarding no
+AllowAgentForwarding yes
+AllowTcpForwarding yes
+EOF
+
+    sudo systemctl restart sshd 2>/dev/null || sudo systemctl restart ssh 2>/dev/null || true
+    log "SSH hardened (key-only auth, no root login)"
+}
+
+cmd_firewall() {
+    require_linux
+    log "Setting up firewall (ufw)..."
+
+    if ! command -v ufw &>/dev/null; then
+        warn "ufw not found. Install: sudo apt install ufw"
+        exit 1
+    fi
+
+    sudo ufw default deny incoming
+    sudo ufw default allow outgoing
+    sudo ufw allow ssh
+    sudo ufw allow 8545/tcp comment "Devnet RPC"
+    sudo ufw allow 3000/tcp comment "Studio WebSocket"
+    sudo ufw --force enable
+
+    log "Firewall enabled (SSH + devnet + studio allowed)"
+    sudo ufw status
+}
+
+cmd_zram() {
+    require_linux
+    log "Setting up zram swap..."
+
+    if ! command -v zramctl &>/dev/null; then
+        warn "zram-tools not found. Install: sudo apt install zram-tools"
+        exit 1
+    fi
+
+    # Configure zram
+    sudo tee /etc/default/zramswap > /dev/null << 'EOF'
+ALGO=zstd
+PERCENT=50
+PRIORITY=100
+EOF
+
+    sudo systemctl restart zramswap 2>/dev/null || true
+    log "zram swap configured (50% of RAM, zstd compression)"
+}
+
+cmd_autostart() {
+    require_linux
+    log "Setting up systemd autostart for EmpowerOS services..."
+
+    local service_dir="$HOME/.config/systemd/user"
+    mkdir -p "$service_dir"
+
+    cat > "$service_dir/empoweros.service" << 'EOF'
+[Unit]
+Description=EmpowerOS Services
+After=network.target
+
+[Service]
+Type=forking
+ExecStart=%h/.local/bin/empoweros-services start
+ExecStop=%h/.local/bin/empoweros-services stop
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+EOF
+
+    systemctl --user daemon-reload
+    systemctl --user enable empoweros.service
+    log "Autostart enabled (systemctl --user)"
+}
+
+cmd_all() {
+    echo -e "${CYAN}${BOLD}"
+    echo "  ======================================="
+    echo "        EmpowerOS Server Setup           "
+    echo "  ======================================="
+    echo -e "${NC}"
+    echo ""
+
+    cmd_ssh
+    echo ""
+    cmd_firewall
+    echo ""
+    cmd_zram
+    echo ""
+    cmd_autostart
+    echo ""
+
+    log "Server setup complete!"
+    echo ""
+    echo -e "  ${BOLD}Your server is ready:${NC}"
+    echo -e "  - SSH: key-only auth, no root"
+    echo -e "  - Firewall: SSH + devnet + studio ports"
+    echo -e "  - zram: compressed swap"
+    echo -e "  - Autostart: EmpowerOS services on boot"
+    echo ""
+    echo -e "  ${CYAN}Next: empoweros-tunnel setup${NC} for public access"
+    echo ""
+}
+
+cmd_status() {
+    echo -e "${CYAN}${BOLD}  Server Status${NC}"
+    echo ""
+
+    # SSH
+    if pgrep -x sshd &>/dev/null; then
+        echo -e "  ${GREEN}*${NC} SSH: running"
+    else
+        echo -e "  ${RED}o${NC} SSH: not running"
+    fi
+
+    # Firewall
+    if command -v ufw &>/dev/null; then
+        local status
+        status=$(sudo ufw status 2>/dev/null | head -1)
+        echo -e "  ${GREEN}*${NC} Firewall: $status"
+    else
+        echo -e "  ${DIM}o${NC} Firewall: not installed"
+    fi
+
+    # zram
+    if [ -f /sys/block/zram0/disksize ] 2>/dev/null; then
+        local size
+        size=$(python3 -c "print(f'{int(open(\"/sys/block/zram0/disksize\").read().strip()) / 1024**3:.1f}GB')" 2>/dev/null || echo "?")
+        echo -e "  ${GREEN}*${NC} zram: $size"
+    else
+        echo -e "  ${DIM}o${NC} zram: not configured"
+    fi
+
+    # Systemd service
+    if systemctl --user is-enabled empoweros.service &>/dev/null; then
+        echo -e "  ${GREEN}*${NC} Autostart: enabled"
+    else
+        echo -e "  ${DIM}o${NC} Autostart: not enabled"
+    fi
+    echo ""
+}
+
+case "${1:-all}" in
+    all)       cmd_all ;;
+    ssh)       cmd_ssh ;;
+    firewall)  cmd_firewall ;;
+    zram)      cmd_zram ;;
+    autostart) cmd_autostart ;;
+    status)    cmd_status ;;
+    help|*)
+        echo -e "${CYAN}${BOLD}empoweros-server-setup${NC} — Configure server mode"
+        echo ""
+        echo -e "  ${BOLD}Usage:${NC} empoweros-server-setup [command]"
+        echo ""
+        echo -e "  ${BOLD}Commands:${NC}"
+        echo -e "    all        Run all setup steps (default)"
+        echo -e "    ssh        Harden SSH configuration"
+        echo -e "    firewall   Set up ufw firewall rules"
+        echo -e "    zram       Configure zram swap"
+        echo -e "    autostart  Enable systemd autostart"
+        echo -e "    status     Show server status"
+        echo ""
+        ;;
+esac

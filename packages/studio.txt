@@ -1,0 +1,17 @@
+# EmpowerOS Studio Packages — Audio/Voice AI Engine
+# Installed with: ./install.sh --studio
+
+# Node.js runtime (via mise or system)
+nodejs
+
+# Audio processing
+ffmpeg
+sox
+libsox-fmt-all
+
+# Python ML/AI
+python3-venv
+
+# Audio libraries (Linux)
+portaudio19-dev
+libasound2-dev

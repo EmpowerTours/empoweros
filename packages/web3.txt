@@ -1,0 +1,17 @@
+# EmpowerOS Web3 Packages
+# Installed via empoweros-web3-setup
+# Listed here for reference
+
+# Foundry (via foundryup)
+# - forge
+# - cast
+# - anvil
+# - chisel
+
+# Node.js (via mise)
+# - node 20 LTS
+# - pnpm
+
+# Solidity
+# - @nomicfoundation/solidity-language-server (npm)
+# - solhint (npm)

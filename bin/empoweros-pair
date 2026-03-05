@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ╔═══════════════════════════════════════╗
+# ║    EmpowerOS AI Pair Programming     ║
+# ║  tmux split: nvim + Claude Code      ║
+# ╚═══════════════════════════════════════╝
+
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+DIM='\033[2m'
+NC='\033[0m'
+
+SESSION="empoweros-pair"
+
+has_session() {
+    tmux has-session -t "$SESSION" 2>/dev/null
+}
+
+cmd_start() {
+    if ! command -v tmux &>/dev/null; then
+        echo -e "${BLUE}[pair]${NC} tmux not found. Install with: empoweros-install"
+        exit 1
+    fi
+
+    if has_session; then
+        echo -e "${BLUE}[pair]${NC} Pair session already running. Attaching..."
+        tmux attach -t "$SESSION"
+        return
+    fi
+
+    local dir="${1:-.}"
+
+    echo -e "${BLUE}[pair]${NC} Starting AI Pair Programming..."
+
+    # Create session with nvim on left (60%)
+    tmux new-session -d -s "$SESSION" -n "pair" -c "$dir"
+    tmux send-keys -t "$SESSION" "nvim ." Enter
+
+    # Split right pane for Claude Code (40%)
+    tmux split-window -h -t "$SESSION" -c "$dir" -p 40
+    tmux send-keys -t "$SESSION" "claude" Enter
+
+    # Focus left (editor) pane
+    tmux select-pane -t "$SESSION:.1" -L
+
+    echo -e "${GREEN}${BOLD}AI Pair Programming active!${NC}"
+    echo -e "  ${DIM}Left: Neovim | Right: Claude Code${NC}"
+    echo -e "  ${DIM}Prefix: Ctrl-a${NC}"
+    echo ""
+
+    # Attach
+    tmux attach -t "$SESSION"
+}
+
+cmd_stop() {
+    if has_session; then
+        tmux kill-session -t "$SESSION"
+        echo -e "${GREEN}[pair]${NC} Pair programming session closed"
+    else
+        echo -e "${DIM}No pair programming session running${NC}"
+    fi
+}
+
+cmd_focus_editor() {
+    if has_session; then
+        tmux select-pane -t "$SESSION:.1"
+    fi
+}
+
+cmd_focus_ai() {
+    if has_session; then
+        tmux select-pane -t "$SESSION:.2"
+    fi
+}
+
+cmd_tmux() {
+    # For tmux status bar integration — show if pair is active
+    if has_session; then
+        echo "pair:on"
+    else
+        echo "pair:off"
+    fi
+}
+
+# ── Main ─────────────────────────────────
+case "${1:-start}" in
+    start)       shift 2>/dev/null || true; cmd_start "$@" ;;
+    stop)        cmd_stop ;;
+    focus-editor) cmd_focus_editor ;;
+    focus-ai)    cmd_focus_ai ;;
+    tmux)        cmd_tmux ;;
+    help|*)
+        echo -e "${CYAN}"
+        echo "  ╔═══════════════════════════════════════╗"
+        echo "  ║    AI Pair Programming Mode           ║"
+        echo "  ╚═══════════════════════════════════════╝"
+        echo -e "${NC}"
+        echo -e "  ${BOLD}Usage:${NC} empoweros-pair <command> [dir]"
+        echo ""
+        echo -e "  ${BOLD}Commands:${NC}"
+        echo -e "    start [dir]    Open nvim + Claude Code side by side"
+        echo -e "    stop           Close pair programming session"
+        echo -e "    focus-editor   Focus the editor pane"
+        echo -e "    focus-ai       Focus the Claude Code pane"
+        echo -e "    tmux           Status for tmux integration"
+        echo ""
+        echo -e "  ${BOLD}tmux shortcut:${NC} Ctrl-a + P"
+        echo ""
+        ;;
+esac

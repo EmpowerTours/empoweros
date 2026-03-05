@@ -1,0 +1,765 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ╔═══════════════════════════════════════╗
+# ║     EmpowerOS Interactive Tutorial    ║
+# ║     Terminal-first. Earn TOURS.       ║
+# ╚═══════════════════════════════════════╝
+
+# Colors
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+YELLOW='\033[0;33m'
+PURPLE='\033[0;35m'
+BOLD='\033[1m'
+DIM='\033[2m'
+NC='\033[0m'
+
+# Config
+TUTORIAL_DIR="$HOME/.empoweros/tutorial"
+PROGRESS_FILE="$TUTORIAL_DIR/progress.json"
+MARKER_DIR="$TUTORIAL_DIR/markers"
+TOTAL_CHALLENGES=12
+TOTAL_TOURS=50
+
+# Challenge TOURS values
+declare -a CHALLENGE_TOURS=(2 2 3 5 5 5 8 3 5 5 4 3)
+declare -a CHALLENGE_NAMES=(
+    "Open a tmux Session"
+    "Split Panes"
+    "Navigate Panes"
+    "Start AI Pair Mode"
+    "Set Up Wallet"
+    "Import Key to Keystore"
+    "Start Monad Devnet"
+    "Fund an Address on Devnet"
+    "Deploy Contract to Devnet"
+    "Switch Theme"
+    "Explore the Hub"
+    "Toggle Radio"
+)
+
+# ── Helpers ──────────────────────────────────
+
+init_progress() {
+    mkdir -p "$TUTORIAL_DIR" "$MARKER_DIR"
+
+    if [ ! -f "$PROGRESS_FILE" ]; then
+        cat > "$PROGRESS_FILE" <<'JSONEOF'
+{
+  "version": 2,
+  "started_at": "",
+  "completed_at": "",
+  "wallet": "",
+  "tours_earned": 0,
+  "challenges": {}
+}
+JSONEOF
+        local now
+        now=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+        python3 -c "
+import json
+with open('$PROGRESS_FILE','r') as f: d=json.load(f)
+d['started_at']='$now'
+with open('$PROGRESS_FILE','w') as f: json.dump(d,f,indent=2)
+"
+    fi
+}
+
+get_completed_count() {
+    python3 -c "
+import json
+try:
+    with open('$PROGRESS_FILE','r') as f: d=json.load(f)
+    print(len([c for c in d.get('challenges',{}).values() if c.get('completed')]))
+except: print(0)
+" 2>/dev/null || echo "0"
+}
+
+get_tours_earned() {
+    python3 -c "
+import json
+try:
+    with open('$PROGRESS_FILE','r') as f: d=json.load(f)
+    print(d.get('tours_earned',0))
+except: print(0)
+" 2>/dev/null || echo "0"
+}
+
+is_challenge_complete() {
+    local num="$1"
+    python3 -c "
+import json
+try:
+    with open('$PROGRESS_FILE','r') as f: d=json.load(f)
+    ch = d.get('challenges',{}).get('$num',{})
+    print('yes' if ch.get('completed') else 'no')
+except: print('no')
+" 2>/dev/null || echo "no"
+}
+
+mark_challenge_complete() {
+    local num="$1"
+    local tours="${CHALLENGE_TOURS[$((num-1))]}"
+    local now
+    now=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+    python3 -c "
+import json
+with open('$PROGRESS_FILE','r') as f: d=json.load(f)
+if '$num' not in d.get('challenges',{}):
+    if 'challenges' not in d: d['challenges']={}
+    d['challenges']['$num']={'completed':True,'completed_at':'$now','tours':$tours,'name':'${CHALLENGE_NAMES[$((num-1))]}'}
+    d['tours_earned']=d.get('tours_earned',0)+$tours
+with open('$PROGRESS_FILE','w') as f: json.dump(d,f,indent=2)
+"
+}
+
+mark_tutorial_complete() {
+    local now
+    now=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+    python3 -c "
+import json
+with open('$PROGRESS_FILE','r') as f: d=json.load(f)
+d['completed_at']='$now'
+with open('$PROGRESS_FILE','w') as f: json.dump(d,f,indent=2)
+"
+}
+
+# ── Display Helpers ──────────────────────────
+
+show_banner() {
+    clear
+    echo -e "${CYAN}${BOLD}"
+    echo "  ======================================="
+    echo "      EmpowerOS Interactive Tutorial     "
+    echo "       Learn by doing. Earn TOURS.       "
+    echo "  ======================================="
+    echo -e "${NC}"
+}
+
+show_progress_bar() {
+    local completed
+    completed=$(get_completed_count)
+    local tours
+    tours=$(get_tours_earned)
+    local pct=$((completed * 100 / TOTAL_CHALLENGES))
+    local filled=$((pct / 5))
+    local empty=$((20 - filled))
+
+    local bar=""
+    for ((i=0; i<filled; i++)); do bar+="="; done
+    for ((i=0; i<empty; i++)); do bar+="-"; done
+
+    echo -e "  ${BOLD}Progress:${NC} [${GREEN}${bar:0:$filled}${NC}${DIM}${bar:$filled}${NC}] ${completed}/${TOTAL_CHALLENGES}"
+    echo -e "  ${BOLD}TOURS:${NC}    ${YELLOW}${tours}${NC} / ${TOTAL_TOURS} earned"
+    echo ""
+}
+
+show_challenge_header() {
+    local num="$1"
+    local name="$2"
+    local tours="$3"
+
+    echo -e "  ${PURPLE}${BOLD}--- Challenge ${num}/${TOTAL_CHALLENGES}: ${name} ---${NC}"
+    echo -e "  ${YELLOW}Reward: ${tours} TOURS${NC}"
+    echo ""
+}
+
+show_reward() {
+    local num="$1"
+    local tours="${CHALLENGE_TOURS[$((num-1))]}"
+    local total
+    total=$(get_tours_earned)
+
+    echo ""
+    echo -e "  ${GREEN}${BOLD}[OK] Challenge ${num} Complete!${NC}"
+    echo -e "  ${YELLOW}+${tours} TOURS earned${NC}  |  ${BOLD}Total: ${total} TOURS${NC}"
+    echo ""
+    show_progress_bar
+}
+
+wait_for_verification() {
+    local check_fn="$1"
+    local timeout="${2:-120}"
+    local elapsed=0
+
+    echo -e "  ${DIM}Waiting for you to complete the task... (press 's' to skip, 'q' to quit)${NC}"
+    echo ""
+
+    while [ "$elapsed" -lt "$timeout" ]; do
+        if read -t 1 -n 1 key 2>/dev/null; then
+            case "$key" in
+                s|S)
+                    echo ""
+                    echo -e "  ${YELLOW}Skipped.${NC} Retry later with: empoweros-tutorial challenge ${num:-}"
+                    return 1
+                    ;;
+                q|Q)
+                    echo ""
+                    echo -e "  ${DIM}Tutorial paused. Resume anytime with: empoweros-tutorial${NC}"
+                    exit 0
+                    ;;
+            esac
+        fi
+
+        if $check_fn 2>/dev/null; then
+            return 0
+        fi
+
+        elapsed=$((elapsed + 1))
+    done
+
+    echo -e "  ${YELLOW}Timed out.${NC} Retry with: empoweros-tutorial"
+    return 1
+}
+
+press_enter() {
+    echo -e "  ${DIM}Press Enter to continue...${NC}"
+    read -r
+}
+
+# ── Challenge Verification Functions ─────────
+
+verify_tmux_session() {
+    tmux list-sessions 2>/dev/null | grep -q . && return 0
+    return 1
+}
+
+verify_split_panes() {
+    [ -f "$MARKER_DIR/split_panes" ] && return 0
+    local pane_count
+    pane_count=$(tmux list-panes 2>/dev/null | wc -l)
+    [ "$pane_count" -ge 2 ] && touch "$MARKER_DIR/split_panes" && return 0
+    return 1
+}
+
+verify_pane_navigation() {
+    [ -f "$MARKER_DIR/pane_nav" ] && return 0
+    return 1
+}
+
+verify_pair_mode() {
+    tmux has-session -t empoweros-pair 2>/dev/null && return 0
+    [ -f "$MARKER_DIR/pair_mode" ] && return 0
+    return 1
+}
+
+verify_wallet_set() {
+    [ -f "$HOME/.empoweros/wallet/config" ]
+}
+
+verify_keystore_imported() {
+    local count
+    count=$(find "$HOME/.foundry/keystores/" -type f 2>/dev/null | wc -l)
+    [ "$count" -ge 1 ]
+}
+
+verify_devnet_running() {
+    if [ -f "$HOME/.empoweros/devnet/anvil.pid" ]; then
+        local pid
+        pid=$(cat "$HOME/.empoweros/devnet/anvil.pid" 2>/dev/null)
+        if kill -0 "$pid" 2>/dev/null; then
+            curl -s --max-time 2 -X POST http://localhost:8545 \
+                -H "Content-Type: application/json" \
+                -d '{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}' \
+                | grep -q "result" && return 0
+        fi
+    fi
+    return 1
+}
+
+verify_address_funded() {
+    [ -f "$MARKER_DIR/address_funded" ] && return 0
+    if command -v cast &>/dev/null; then
+        local bal
+        bal=$(cast balance 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266 --rpc-url http://localhost:8545 2>/dev/null || echo "0")
+        if [ -n "$bal" ] && [ "$bal" != "0" ]; then
+            touch "$MARKER_DIR/address_funded"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+verify_contract_deployed() {
+    local history="$HOME/.empoweros/deployments/history.jsonl"
+    if [ -f "$history" ]; then
+        local count
+        count=$(wc -l < "$history")
+        if [ -f "$MARKER_DIR/deploy_baseline" ]; then
+            local baseline
+            baseline=$(cat "$MARKER_DIR/deploy_baseline")
+            [ "$count" -gt "$baseline" ] && return 0
+        else
+            [ "$count" -ge 1 ] && return 0
+        fi
+    fi
+    return 1
+}
+
+verify_theme_switched() {
+    [ -f "$MARKER_DIR/theme_switched" ] && return 0
+    local current=""
+    [ -f "$HOME/.local/share/empoweros/repo/.current_theme" ] && current=$(cat "$HOME/.local/share/empoweros/repo/.current_theme" 2>/dev/null)
+    if [ -n "$current" ] && [ "$current" != "empowerdark" ]; then
+        touch "$MARKER_DIR/theme_switched"
+        return 0
+    fi
+    return 1
+}
+
+verify_hub_explored() {
+    [ -f "$MARKER_DIR/hub_explored" ] && return 0
+    pgrep -f "empoweros-hub" &>/dev/null && touch "$MARKER_DIR/hub_explored" && return 0
+    return 1
+}
+
+verify_radio_playing() {
+    if [ -f "$HOME/.empoweros/radio/player.pid" ]; then
+        local pid
+        pid=$(cat "$HOME/.empoweros/radio/player.pid" 2>/dev/null)
+        kill -0 "$pid" 2>/dev/null && return 0
+    fi
+    return 1
+}
+
+# ── Challenge Implementations ────────────────
+
+challenge_1() {
+    local num=1
+    show_challenge_header "$num" "${CHALLENGE_NAMES[$((num-1))]}" "${CHALLENGE_TOURS[$((num-1))]}"
+
+    echo -e "  ${BOLD}What you'll learn:${NC}"
+    echo -e "  tmux is your terminal multiplexer — multiple terminals in one window."
+    echo -e "  It keeps sessions alive even when you disconnect."
+    echo ""
+    echo -e "  ${BOLD}Your task:${NC}"
+    echo -e "  Open a new terminal and run:"
+    echo -e "  ${CYAN}tmux new -s learn${NC}"
+    echo ""
+
+    if wait_for_verification verify_tmux_session 120; then
+        mark_challenge_complete "$num"
+        show_reward "$num"
+        return 0
+    fi
+    return 1
+}
+
+challenge_2() {
+    local num=2
+    show_challenge_header "$num" "${CHALLENGE_NAMES[$((num-1))]}" "${CHALLENGE_TOURS[$((num-1))]}"
+
+    echo -e "  ${BOLD}What you'll learn:${NC}"
+    echo -e "  tmux lets you split your terminal into panes."
+    echo -e "  Horizontal split: Ctrl-a + |   Vertical split: Ctrl-a + -"
+    echo ""
+    echo -e "  ${BOLD}Your task:${NC}"
+    echo -e "  In your tmux session, split the pane:"
+    echo -e "  ${CYAN}Ctrl-a + |${NC} (horizontal split)"
+    echo -e "  or ${CYAN}Ctrl-a + -${NC} (vertical split)"
+    echo ""
+
+    rm -f "$MARKER_DIR/split_panes"
+
+    if wait_for_verification verify_split_panes 120; then
+        mark_challenge_complete "$num"
+        show_reward "$num"
+        return 0
+    fi
+    return 1
+}
+
+challenge_3() {
+    local num=3
+    show_challenge_header "$num" "${CHALLENGE_NAMES[$((num-1))]}" "${CHALLENGE_TOURS[$((num-1))]}"
+
+    echo -e "  ${BOLD}What you'll learn:${NC}"
+    echo -e "  Navigate between tmux panes using vim-style keys."
+    echo -e "  Ctrl-a + h/j/k/l moves left/down/up/right."
+    echo ""
+    echo -e "  ${BOLD}Your task:${NC}"
+    echo -e "  Navigate between your split panes, then mark done:"
+    echo -e "  ${CYAN}touch ~/.empoweros/tutorial/markers/pane_nav${NC}"
+    echo ""
+
+    rm -f "$MARKER_DIR/pane_nav"
+
+    if wait_for_verification verify_pane_navigation 120; then
+        mark_challenge_complete "$num"
+        show_reward "$num"
+        return 0
+    fi
+    return 1
+}
+
+challenge_4() {
+    local num=4
+    show_challenge_header "$num" "${CHALLENGE_NAMES[$((num-1))]}" "${CHALLENGE_TOURS[$((num-1))]}"
+
+    echo -e "  ${BOLD}What you'll learn:${NC}"
+    echo -e "  AI Pair Mode creates a split with Neovim + Claude Code."
+    echo -e "  Code on the left, AI on the right."
+    echo ""
+    echo -e "  ${BOLD}Your task:${NC}"
+    echo -e "  In another terminal, run:"
+    echo -e "  ${CYAN}empoweros-pair start${NC}"
+    echo ""
+
+    if wait_for_verification verify_pair_mode 120; then
+        mark_challenge_complete "$num"
+        show_reward "$num"
+        return 0
+    fi
+    return 1
+}
+
+challenge_5() {
+    local num=5
+    show_challenge_header "$num" "${CHALLENGE_NAMES[$((num-1))]}" "${CHALLENGE_TOURS[$((num-1))]}"
+
+    echo -e "  ${BOLD}What you'll learn:${NC}"
+    echo -e "  Your wallet address connects you to the EmpowerTours ecosystem."
+    echo -e "  It shows your balance in the tmux status bar."
+    echo ""
+    echo -e "  ${BOLD}Your task:${NC}"
+    echo -e "  In another terminal, run:"
+    echo -e "  ${CYAN}empoweros-wallet set <your-wallet-address>${NC}"
+    echo ""
+    echo -e "  ${DIM}Don't have an address? Use this test one:${NC}"
+    echo -e "  ${DIM}empoweros-wallet set 0x0000000000000000000000000000000000000001${NC}"
+    echo ""
+
+    if wait_for_verification verify_wallet_set 180; then
+        mark_challenge_complete "$num"
+        show_reward "$num"
+        return 0
+    fi
+    return 1
+}
+
+challenge_6() {
+    local num=6
+    show_challenge_header "$num" "${CHALLENGE_NAMES[$((num-1))]}" "${CHALLENGE_TOURS[$((num-1))]}"
+
+    echo -e "  ${BOLD}What you'll learn:${NC}"
+    echo -e "  The keystore encrypts your private key with a password."
+    echo -e "  This is the safest way to deploy contracts."
+    echo ""
+    echo -e "  ${BOLD}Your task:${NC}"
+    echo -e "  In another terminal, run:"
+    echo -e "  ${CYAN}empoweros-keystore import${NC}"
+    echo ""
+
+    if wait_for_verification verify_keystore_imported 180; then
+        mark_challenge_complete "$num"
+        show_reward "$num"
+        return 0
+    fi
+    return 1
+}
+
+challenge_7() {
+    local num=7
+    show_challenge_header "$num" "${CHALLENGE_NAMES[$((num-1))]}" "${CHALLENGE_TOURS[$((num-1))]}"
+
+    echo -e "  ${BOLD}What you'll learn:${NC}"
+    echo -e "  The Monad devnet is a local blockchain fork powered by Anvil."
+    echo -e "  10 funded accounts, free gas, instant blocks."
+    echo ""
+    echo -e "  ${BOLD}Your task:${NC}"
+    echo -e "  ${CYAN}empoweros-devnet start${NC}"
+    echo ""
+
+    if wait_for_verification verify_devnet_running 180; then
+        mark_challenge_complete "$num"
+        show_reward "$num"
+        return 0
+    fi
+    return 1
+}
+
+challenge_8() {
+    local num=8
+    show_challenge_header "$num" "${CHALLENGE_NAMES[$((num-1))]}" "${CHALLENGE_TOURS[$((num-1))]}"
+
+    echo -e "  ${BOLD}What you'll learn:${NC}"
+    echo -e "  Send MON to any address on your local devnet."
+    echo ""
+    echo -e "  ${BOLD}Your task:${NC}"
+    echo -e "  ${CYAN}empoweros-devnet fund <address> 100${NC}"
+    echo ""
+
+    rm -f "$MARKER_DIR/address_funded"
+
+    if wait_for_verification verify_address_funded 180; then
+        mark_challenge_complete "$num"
+        show_reward "$num"
+        return 0
+    fi
+    return 1
+}
+
+challenge_9() {
+    local num=9
+    show_challenge_header "$num" "${CHALLENGE_NAMES[$((num-1))]}" "${CHALLENGE_TOURS[$((num-1))]}"
+
+    echo -e "  ${BOLD}What you'll learn:${NC}"
+    echo -e "  Deploy a Solidity smart contract to your local devnet."
+    echo ""
+    echo -e "  ${BOLD}Your task:${NC}"
+    echo -e "  ${CYAN}empoweros-deploy${NC}"
+    echo -e "  Select devnet and deploy any contract."
+    echo ""
+
+    local history="$HOME/.empoweros/deployments/history.jsonl"
+    if [ -f "$history" ]; then
+        wc -l < "$history" > "$MARKER_DIR/deploy_baseline"
+    else
+        echo "0" > "$MARKER_DIR/deploy_baseline"
+    fi
+
+    if wait_for_verification verify_contract_deployed 300; then
+        mark_challenge_complete "$num"
+        show_reward "$num"
+        return 0
+    fi
+    return 1
+}
+
+challenge_10() {
+    local num=10
+    show_challenge_header "$num" "${CHALLENGE_NAMES[$((num-1))]}" "${CHALLENGE_TOURS[$((num-1))]}"
+
+    echo -e "  ${BOLD}What you'll learn:${NC}"
+    echo -e "  EmpowerOS has a theme system that changes tmux colors."
+    echo ""
+    echo -e "  ${BOLD}Your task:${NC}"
+    echo -e "  ${CYAN}empoweros-theme empowerlight${NC}"
+    echo -e "  ${DIM}(then switch back with: empoweros-theme empowerdark)${NC}"
+    echo ""
+
+    rm -f "$MARKER_DIR/theme_switched"
+
+    if wait_for_verification verify_theme_switched 120; then
+        mark_challenge_complete "$num"
+        show_reward "$num"
+        return 0
+    fi
+    return 1
+}
+
+challenge_11() {
+    local num=11
+    show_challenge_header "$num" "${CHALLENGE_NAMES[$((num-1))]}" "${CHALLENGE_TOURS[$((num-1))]}"
+
+    echo -e "  ${BOLD}What you'll learn:${NC}"
+    echo -e "  The EmpowerTours Hub is your gateway to the ecosystem."
+    echo ""
+    echo -e "  ${BOLD}Your task:${NC}"
+    echo -e "  ${CYAN}empoweros-hub contracts${NC}"
+    echo ""
+
+    rm -f "$MARKER_DIR/hub_explored"
+
+    if wait_for_verification verify_hub_explored 120; then
+        mark_challenge_complete "$num"
+        show_reward "$num"
+        return 0
+    fi
+    return 1
+}
+
+challenge_12() {
+    local num=12
+    show_challenge_header "$num" "${CHALLENGE_NAMES[$((num-1))]}" "${CHALLENGE_TOURS[$((num-1))]}"
+
+    echo -e "  ${BOLD}What you'll learn:${NC}"
+    echo -e "  EmpowerOS has a built-in live radio player."
+    echo ""
+    echo -e "  ${BOLD}Your task:${NC}"
+    echo -e "  ${CYAN}empoweros-radio play${NC}"
+    echo ""
+
+    if wait_for_verification verify_radio_playing 120; then
+        mark_challenge_complete "$num"
+        show_reward "$num"
+        return 0
+    fi
+    return 1
+}
+
+# ── Main Flow ────────────────────────────────
+
+show_welcome() {
+    show_banner
+    echo -e "  Welcome to EmpowerOS! This tutorial will walk you through"
+    echo -e "  the core features of your terminal-first dev environment."
+    echo ""
+    echo -e "  ${BOLD}How it works:${NC}"
+    echo -e "  - 12 hands-on challenges"
+    echo -e "  - Each challenge earns you ${YELLOW}TOURS tokens${NC}"
+    echo -e "  - Complete all 12 to earn ${YELLOW}${BOLD}50 TOURS${NC}"
+    echo ""
+    show_progress_bar
+    echo -e "  ${DIM}Skip any challenge with 's', quit with 'q'${NC}"
+    echo -e "  ${DIM}Resume anytime: empoweros-tutorial${NC}"
+    echo ""
+    press_enter
+}
+
+show_completion() {
+    show_banner
+    local tours
+    tours=$(get_tours_earned)
+
+    echo -e "  ${GREEN}${BOLD}=======================================${NC}"
+    echo -e "  ${GREEN}${BOLD}        TUTORIAL COMPLETE!              ${NC}"
+    echo -e "  ${GREEN}${BOLD}=======================================${NC}"
+    echo ""
+    echo -e "  ${YELLOW}${BOLD}${tours} TOURS earned!${NC}"
+    echo ""
+    show_progress_bar
+    echo -e "  ${BOLD}You've mastered the EmpowerOS basics:${NC}"
+    echo -e "  ${GREEN}[OK]${NC} tmux multiplexing & pane navigation"
+    echo -e "  ${GREEN}[OK]${NC} AI pair programming"
+    echo -e "  ${GREEN}[OK]${NC} Wallet & keystore setup"
+    echo -e "  ${GREEN}[OK]${NC} Local devnet & contract deployment"
+    echo -e "  ${GREEN}[OK]${NC} Theme system & ecosystem tools"
+    echo ""
+
+    if [ "$tours" -ge "$TOTAL_TOURS" ]; then
+        mark_tutorial_complete
+        echo -e "  ${CYAN}${BOLD}TOURS Claim:${NC} Coming soon!"
+        echo -e "  ${DIM}Progress saved at: ${PROGRESS_FILE}${NC}"
+    fi
+
+    echo ""
+    echo -e "  ${BOLD}What's next?${NC}"
+    echo -e "  - ${CYAN}empoweros-pair start${NC}    AI Pair Programming"
+    echo -e "  - ${CYAN}empoweros-deploy${NC}        Deploy to Monad"
+    echo -e "  - ${CYAN}empoweros-studio start${NC}  Start the studio engine"
+    echo -e "  - ${CYAN}empoweros-status${NC}        Check your setup"
+    echo ""
+}
+
+show_status() {
+    show_banner
+    show_progress_bar
+
+    echo -e "  ${BOLD}Challenges:${NC}"
+    for i in $(seq 1 $TOTAL_CHALLENGES); do
+        local icon
+        if [ "$(is_challenge_complete "$i")" = "yes" ]; then
+            icon="${GREEN}[OK]${NC}"
+        else
+            icon="${DIM}[ ]${NC}"
+        fi
+        local padded_num
+        padded_num=$(printf "%-3s" "${i}.")
+        local padded_name
+        padded_name=$(printf "%-35s" "${CHALLENGE_NAMES[$((i-1))]}")
+        echo -e "  ${icon}  ${padded_num} ${padded_name} ${CHALLENGE_TOURS[$((i-1))]} TOURS"
+    done
+    echo ""
+}
+
+cmd_start() {
+    init_progress
+
+    local completed
+    completed=$(get_completed_count)
+
+    if [ "$completed" -ge "$TOTAL_CHALLENGES" ]; then
+        show_completion
+        return 0
+    fi
+
+    show_welcome
+
+    for i in $(seq 1 $TOTAL_CHALLENGES); do
+        if [ "$(is_challenge_complete "$i")" = "yes" ]; then
+            continue
+        fi
+
+        show_banner
+        show_progress_bar
+
+        "challenge_$i" || true
+
+        completed=$(get_completed_count)
+        if [ "$completed" -ge "$TOTAL_CHALLENGES" ]; then
+            show_completion
+            return 0
+        fi
+
+        sleep 1
+    done
+
+    completed=$(get_completed_count)
+    if [ "$completed" -ge "$TOTAL_CHALLENGES" ]; then
+        show_completion
+    else
+        echo ""
+        echo -e "  ${DIM}Some challenges were skipped. Run empoweros-tutorial to retry.${NC}"
+        echo ""
+        show_status
+    fi
+}
+
+cmd_challenge() {
+    local num="${1:-}"
+    if [ -z "$num" ] || [ "$num" -lt 1 ] || [ "$num" -gt "$TOTAL_CHALLENGES" ] 2>/dev/null; then
+        echo -e "${RED}Usage: empoweros-tutorial challenge <1-${TOTAL_CHALLENGES}>${NC}"
+        return 1
+    fi
+
+    init_progress
+
+    if [ "$(is_challenge_complete "$num")" = "yes" ]; then
+        echo -e "  ${GREEN}[OK]${NC} Challenge $num already completed!"
+        return 0
+    fi
+
+    show_banner
+    show_progress_bar
+    "challenge_$num"
+}
+
+cmd_reset() {
+    echo -e "  ${YELLOW}This will reset all tutorial progress.${NC}"
+    read -p "  Are you sure? [y/N] " -n 1 -r
+    echo ""
+    if [[ $REPLY =~ ^[Yy]$ ]]; then
+        rm -rf "$TUTORIAL_DIR"
+        echo -e "  ${GREEN}Tutorial progress reset.${NC}"
+    fi
+}
+
+show_help() {
+    echo -e "${CYAN}${BOLD}empoweros-tutorial${NC} — Interactive EmpowerOS walkthrough"
+    echo ""
+    echo -e "  ${BOLD}Usage:${NC}"
+    echo -e "    empoweros-tutorial              Start/resume the tutorial"
+    echo -e "    empoweros-tutorial status        Show progress"
+    echo -e "    empoweros-tutorial challenge <N> Run a specific challenge (1-12)"
+    echo -e "    empoweros-tutorial reset         Reset all progress"
+    echo -e "    empoweros-tutorial help           Show this help"
+    echo ""
+    echo -e "  ${BOLD}Rewards:${NC} Complete all 12 challenges to earn ${YELLOW}50 TOURS${NC}"
+    echo ""
+}
+
+# ── Entry Point ──────────────────────────────
+
+case "${1:-start}" in
+    start|"")     cmd_start ;;
+    status)       init_progress; show_status ;;
+    challenge)    cmd_challenge "${2:-}" ;;
+    reset)        cmd_reset ;;
+    help|--help)  show_help ;;
+    *)            show_help ;;
+esac

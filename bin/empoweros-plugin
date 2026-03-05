@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ╔═══════════════════════════════════════╗
+# ║    EmpowerOS Plugin Manager           ║
+# ║  Install/list/create/remove plugins   ║
+# ╚═══════════════════════════════════════╝
+
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+DIM='\033[2m'
+NC='\033[0m'
+
+EMPOWEROS_DIR="${EMPOWEROS_DIR:-$HOME/.local/share/empoweros/repo}"
+BUILTIN_DIR="$EMPOWEROS_DIR/studio/plugins"
+USER_DIR="$HOME/.empoweros/studio/plugins"
+
+mkdir -p "$USER_DIR"
+
+log() { echo -e "${GREEN}[plugin]${NC} $1"; }
+warn() { echo -e "${RED}[plugin]${NC} $1"; }
+
+cmd_list() {
+    echo -e "${CYAN}${BOLD}  Studio Plugins${NC}"
+    echo ""
+
+    echo -e "  ${BOLD}Built-in:${NC}"
+    if [ -d "$BUILTIN_DIR" ]; then
+        for f in "$BUILTIN_DIR"/*.js; do
+            [ -f "$f" ] || continue
+            local name
+            name=$(basename "$f" .js)
+            echo -e "    ${GREEN}*${NC} $name"
+        done
+    fi
+
+    echo ""
+    echo -e "  ${BOLD}User:${NC}"
+    local user_count=0
+    if [ -d "$USER_DIR" ]; then
+        for f in "$USER_DIR"/*.js; do
+            [ -f "$f" ] || continue
+            local name
+            name=$(basename "$f" .js)
+            echo -e "    ${BLUE}*${NC} $name"
+            user_count=$((user_count + 1))
+        done
+    fi
+    if [ "$user_count" -eq 0 ]; then
+        echo -e "    ${DIM}(none)${NC}"
+    fi
+    echo ""
+}
+
+cmd_install() {
+    local source="${1:-}"
+    if [ -z "$source" ]; then
+        echo "Usage: empoweros-plugin install <path-to-plugin.js>"
+        exit 1
+    fi
+
+    if [ ! -f "$source" ]; then
+        # Check if it's a built-in name
+        if [ -f "$BUILTIN_DIR/$source.js" ]; then
+            log "$source is a built-in plugin (already available)"
+            return 0
+        fi
+        warn "Plugin file not found: $source"
+        exit 1
+    fi
+
+    local name
+    name=$(basename "$source")
+    cp "$source" "$USER_DIR/$name"
+    log "Installed: $name → $USER_DIR/$name"
+}
+
+cmd_create() {
+    local name="${1:-my-effect}"
+    local out="$USER_DIR/${name}.js"
+
+    if [ -f "$out" ]; then
+        warn "Plugin already exists: $out"
+        exit 1
+    fi
+
+    cat > "$out" << 'PLUGINEOF'
+/**
+ * PLUGIN_NAME — EmpowerOS STUDIO Plugin
+ */
+
+export default {
+  name: 'PLUGIN_NAME',
+  type: 'effect',
+  version: '1.0.0',
+
+  controls: [
+    { name: 'intensity', type: 'knob', min: 0, max: 1, default: 0.5 },
+    { name: 'mix', type: 'knob', min: 0, max: 1, default: 0.5 },
+  ],
+
+  process(buffer, params) {
+    const intensity = params.intensity ?? 0.5;
+    const mix = params.mix ?? 0.5;
+
+    const output = new Float32Array(buffer.length);
+    for (let i = 0; i < buffer.length; i++) {
+      const dry = buffer[i];
+      const wet = dry; // Replace with your effect processing
+      output[i] = dry * (1 - mix) + wet * mix;
+    }
+    return output;
+  },
+};
+PLUGINEOF
+
+    # Replace placeholder with actual name
+    sed -i "s/PLUGIN_NAME/$name/g" "$out"
+
+    log "Created plugin: $out"
+    echo -e "  ${DIM}Edit it, then it will be auto-loaded by the studio.${NC}"
+}
+
+cmd_remove() {
+    local name="${1:-}"
+    if [ -z "$name" ]; then
+        echo "Usage: empoweros-plugin remove <plugin-name>"
+        exit 1
+    fi
+
+    local path="$USER_DIR/${name}.js"
+    if [ -f "$path" ]; then
+        rm "$path"
+        log "Removed: $name"
+    else
+        warn "User plugin not found: $name"
+        echo -e "  ${DIM}(Built-in plugins cannot be removed)${NC}"
+    fi
+}
+
+case "${1:-list}" in
+    list)    cmd_list ;;
+    install) shift; cmd_install "$@" ;;
+    create)  shift; cmd_create "$@" ;;
+    remove)  shift; cmd_remove "$@" ;;
+    help|*)
+        echo -e "${CYAN}${BOLD}empoweros-plugin${NC} — Studio plugin manager"
+        echo ""
+        echo -e "  ${BOLD}Usage:${NC} empoweros-plugin <command>"
+        echo ""
+        echo -e "  ${BOLD}Commands:${NC}"
+        echo -e "    list              List all plugins"
+        echo -e "    install <file>    Install a plugin from a .js file"
+        echo -e "    create <name>     Create a new plugin from template"
+        echo -e "    remove <name>     Remove a user plugin"
+        echo ""
+        ;;
+esac

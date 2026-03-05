@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Install AI development tooling
+# Usage: empoweros-ai-setup
+
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+RED='\033[0;31m'
+BOLD='\033[1m'
+NC='\033[0m'
+
+log() { echo -e "${GREEN}[ai]${NC} $1"; }
+info() { echo -e "${BLUE}[ai]${NC} $1"; }
+warn() { echo -e "${RED}[ai]${NC} $1"; }
+
+echo -e "${BOLD}EmpowerOS AI Setup${NC}"
+echo ""
+
+# ── Claude Code ───────────────────────────
+if command -v claude &>/dev/null; then
+    info "Claude Code already installed"
+else
+    log "Installing Claude Code..."
+    if command -v npm &>/dev/null; then
+        npm install -g @anthropic-ai/claude-code
+        log "Claude Code installed"
+    else
+        warn "npm not found. Run empoweros-web3-setup first or install Node.js"
+    fi
+fi
+
+# ── Ollama ────────────────────────────────
+if command -v ollama &>/dev/null; then
+    info "Ollama already installed"
+else
+    log "Installing Ollama..."
+    curl -fsSL https://ollama.com/install.sh | sh
+    log "Ollama installed"
+fi
+
+# Start Ollama service
+if ! pgrep -x ollama &>/dev/null; then
+    log "Starting Ollama service..."
+    ollama serve &>/dev/null &
+    sleep 2
+fi
+
+# Pull default model
+log "Pulling default model (deepseek-coder-v2:16b)..."
+info "This may take a while on first run..."
+ollama pull deepseek-coder-v2:16b || {
+    warn "Failed to pull deepseek-coder-v2:16b (might need more RAM)"
+    info "Try: ollama pull codellama:7b (smaller alternative)"
+}
+
+# ── aider ─────────────────────────────────
+if command -v aider &>/dev/null; then
+    info "aider already installed"
+else
+    log "Installing aider..."
+    if command -v pip &>/dev/null; then
+        pip install aider-chat
+        log "aider installed"
+    elif command -v pipx &>/dev/null; then
+        pipx install aider-chat
+        log "aider installed via pipx"
+    else
+        warn "pip/pipx not found. Install Python first."
+    fi
+fi
+
+echo ""
+echo -e "${GREEN}${BOLD}AI setup complete!${NC}"
+echo ""
+echo "  Claude Code:  claude"
+echo "  Ollama:       ollama run deepseek-coder-v2:16b"
+echo "  aider:        aider"
+echo ""
+echo "  Set your API key:  export ANTHROPIC_API_KEY=sk-ant-..."

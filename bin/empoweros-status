@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# EmpowerOS System Status — Terminal-First
+# Usage: empoweros-status
+
+CYAN='\033[0;36m'
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+BLUE='\033[0;34m'
+YELLOW='\033[0;33m'
+BOLD='\033[1m'
+DIM='\033[2m'
+NC='\033[0m'
+
+EMPOWEROS_DIR="${EMPOWEROS_DIR:-$HOME/.local/share/empoweros/repo}"
+
+check() {
+    if command -v "$1" &>/dev/null; then
+        echo -e "  ${GREEN}*${NC} $2"
+    else
+        echo -e "  ${RED}o${NC} $2 ${DIM}(not installed)${NC}"
+    fi
+}
+
+version="unknown"
+[ -f "$EMPOWEROS_DIR/version" ] && version=$(cat "$EMPOWEROS_DIR/version")
+
+theme="unknown"
+[ -f "$EMPOWEROS_DIR/.current_theme" ] && theme=$(cat "$EMPOWEROS_DIR/.current_theme")
+
+# Detect platform
+platform="unknown"
+if [[ "$OSTYPE" == "darwin"* ]]; then
+    platform="macOS"
+elif grep -qi microsoft /proc/version 2>/dev/null; then
+    platform="WSL"
+elif [ -f /etc/os-release ]; then
+    . /etc/os-release
+    platform="$PRETTY_NAME"
+fi
+
+echo -e "${CYAN}${BOLD}"
+echo "  ======================================="
+echo "           EmpowerOS Status              "
+echo "  ======================================="
+echo -e "${NC}"
+
+echo -e "${BOLD}  Version:${NC}  $version"
+echo -e "${BOLD}  Theme:${NC}    $theme"
+echo -e "${BOLD}  Platform:${NC} $platform"
+echo ""
+
+echo -e "${BOLD}  Terminal Tools${NC}"
+check "tmux" "tmux (multiplexer)"
+check "nvim" "Neovim (editor)"
+check "starship" "Starship (prompt)"
+check "fzf" "fzf (fuzzy finder)"
+check "rg" "ripgrep (search)"
+check "fd" "fd (file finder)"
+check "bat" "bat (cat replacement)"
+check "eza" "eza (ls replacement)"
+check "jq" "jq (JSON processor)"
+echo ""
+
+echo -e "${BOLD}  Web3${NC}"
+check "forge" "Foundry (forge)"
+check "cast" "Foundry (cast)"
+check "node" "Node.js $(node --version 2>/dev/null || echo '')"
+check "pnpm" "pnpm"
+echo ""
+
+echo -e "${BOLD}  AI${NC}"
+check "claude" "Claude Code"
+check "ollama" "Ollama"
+check "aider" "aider"
+echo ""
+
+echo -e "${BOLD}  Server${NC}"
+if command -v sshd &>/dev/null; then
+    if systemctl is-active sshd &>/dev/null 2>&1 || pgrep -x sshd &>/dev/null; then
+        echo -e "  ${GREEN}*${NC} SSH ${GREEN}running${NC}"
+    else
+        echo -e "  ${YELLOW}*${NC} SSH installed (not running)"
+    fi
+else
+    echo -e "  ${DIM}o${NC} SSH ${DIM}(not installed)${NC}"
+fi
+if command -v ufw &>/dev/null; then
+    local_status=$(sudo ufw status 2>/dev/null | head -1 || echo "unknown")
+    echo -e "  ${GREEN}*${NC} Firewall: $local_status"
+fi
+if command -v cloudflared &>/dev/null; then
+    echo -e "  ${GREEN}*${NC} Cloudflare Tunnel installed"
+else
+    echo -e "  ${DIM}o${NC} Cloudflare Tunnel ${DIM}(not installed)${NC}"
+fi
+echo ""
+
+echo -e "${BOLD}  Studio${NC}"
+if [ -f "$HOME/.empoweros/studio/server.pid" ] && kill -0 "$(cat "$HOME/.empoweros/studio/server.pid" 2>/dev/null)" 2>/dev/null; then
+    echo -e "  ${GREEN}*${NC} Studio server ${GREEN}running${NC}"
+else
+    echo -e "  ${DIM}o${NC} Studio server ${DIM}(stopped)${NC}"
+fi
+check "ffmpeg" "ffmpeg (audio processing)"
+check "sox" "sox (audio tools)"
+echo ""
+
+echo -e "${BOLD}  Services${NC}"
+# Devnet
+if [ -f "$HOME/.empoweros/devnet/anvil.pid" ] && kill -0 "$(cat "$HOME/.empoweros/devnet/anvil.pid" 2>/dev/null)" 2>/dev/null; then
+    echo -e "  ${GREEN}*${NC} Devnet ${GREEN}running${NC} (localhost:8545)"
+else
+    echo -e "  ${DIM}o${NC} Devnet stopped"
+fi
+
+# Radio
+if [ -f "$HOME/.empoweros/radio/player.pid" ] && kill -0 "$(cat "$HOME/.empoweros/radio/player.pid" 2>/dev/null)" 2>/dev/null; then
+    echo -e "  ${GREEN}*${NC} Radio ${GREEN}playing${NC}"
+else
+    echo -e "  ${DIM}o${NC} Radio stopped"
+fi
+
+# Wallet
+if [ -f "$HOME/.empoweros/wallet/config" ]; then
+    echo -e "  ${GREEN}*${NC} Wallet configured"
+else
+    echo -e "  ${DIM}o${NC} Wallet not configured"
+fi
+
+# tmux sessions
+if command -v tmux &>/dev/null; then
+    local_count=$(tmux list-sessions 2>/dev/null | wc -l || echo "0")
+    if [ "$local_count" -gt 0 ]; then
+        echo -e "  ${GREEN}*${NC} tmux: $local_count session(s)"
+    fi
+fi
+echo ""
+
+# Tutorial progress
+if [ -f "$HOME/.empoweros/tutorial/progress.json" ]; then
+    tutorial_tours=$(python3 -c "
+import json
+try:
+    with open('$HOME/.empoweros/tutorial/progress.json','r') as f: d=json.load(f)
+    c=len([x for x in d.get('challenges',{}).values() if x.get('completed')])
+    t=d.get('tours_earned',0)
+    done='COMPLETE' if d.get('completed_at') else f'{c}/12'
+    print(f'{done} ({t} TOURS)')
+except: print('not started')
+" 2>/dev/null)
+    echo -e "  ${GREEN}*${NC} Tutorial: $tutorial_tours"
+else
+    echo -e "  ${DIM}o${NC} Tutorial: not started ${DIM}(run empoweros-tutorial)${NC}"
+fi
+echo ""

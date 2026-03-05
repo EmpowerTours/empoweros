@@ -1,0 +1,365 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ╔═══════════════════════════════════════╗
+# ║     EmpowerOS Local Devnet           ║
+# ║  Anvil fork of Monad mainnet         ║
+# ╚═══════════════════════════════════════╝
+
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+RED='\033[0;31m'
+YELLOW='\033[0;33m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+DIM='\033[2m'
+NC='\033[0m'
+
+DEVNET_DIR="$HOME/.empoweros/devnet"
+DEVNET_PID="$DEVNET_DIR/anvil.pid"
+DEVNET_LOG="$DEVNET_DIR/anvil.log"
+DEVNET_STATE="$DEVNET_DIR/state.json"
+DEVNET_PORT=8545
+MONAD_RPC="https://rpc.monad.xyz"
+MONAD_CHAIN_ID=143
+
+mkdir -p "$DEVNET_DIR"
+
+# ── Prefunded dev wallets ────────────────
+# Deterministic wallets for local dev (DO NOT use on mainnet)
+DEV_WALLETS=(
+    "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"  # Anvil #0
+    "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"  # Anvil #1
+    "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"  # Anvil #2
+)
+DEV_BALANCE="10000"  # 10k MON each
+
+header() {
+    echo -e "${CYAN}"
+    echo "  ╔═══════════════════════════════════════╗"
+    echo "  ║       EmpowerOS Devnet                ║"
+    echo "  ║   Local Monad Mainnet Fork (Anvil)    ║"
+    echo "  ╚═══════════════════════════════════════╝"
+    echo -e "${NC}"
+}
+
+is_running() {
+    [ -f "$DEVNET_PID" ] && kill -0 "$(cat "$DEVNET_PID")" 2>/dev/null
+}
+
+get_block() {
+    curl -s -X POST http://localhost:$DEVNET_PORT \
+        -H "Content-Type: application/json" \
+        -d '{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}' 2>/dev/null | \
+        python3 -c "import sys,json; print(int(json.load(sys.stdin).get('result','0x0'),16))" 2>/dev/null || echo "0"
+}
+
+get_balance() {
+    local addr="$1"
+    local raw
+    raw=$(curl -s -X POST http://localhost:$DEVNET_PORT \
+        -H "Content-Type: application/json" \
+        -d "{\"jsonrpc\":\"2.0\",\"method\":\"eth_getBalance\",\"params\":[\"$addr\",\"latest\"],\"id\":1}" 2>/dev/null)
+    python3 -c "
+import sys, json
+r = json.loads('$raw')
+bal = int(r.get('result','0x0'), 16) / 1e18
+print(f'{bal:.2f}')
+" 2>/dev/null || echo "0"
+}
+
+cmd_start() {
+    if is_running; then
+        echo -e "${YELLOW}Devnet already running (PID $(cat "$DEVNET_PID"))${NC}"
+        cmd_status
+        return 0
+    fi
+
+    if ! command -v anvil &>/dev/null; then
+        echo -e "${RED}anvil not found. Run: empoweros-web3-setup${NC}"
+        exit 1
+    fi
+
+    header
+
+    # Always fork Monad mainnet — that's the whole point
+    local fork_flag="--fork-url $MONAD_RPC"
+
+    if [ -n "${1:-}" ]; then
+        # Optional: fork from specific block
+        fork_flag="$fork_flag --fork-block-number $1"
+        echo -e "${BLUE}Forking Monad mainnet from block $1...${NC}"
+    else
+        echo -e "${BLUE}Forking Monad mainnet (latest block)...${NC}"
+    fi
+
+    # Start anvil in background
+    anvil \
+        $fork_flag \
+        --chain-id $MONAD_CHAIN_ID \
+        --port $DEVNET_PORT \
+        --accounts 10 \
+        --balance $DEV_BALANCE \
+        --block-time 1 \
+        --gas-limit 30000000 \
+        --code-size-limit 49152 \
+        --host 0.0.0.0 \
+        --silent \
+        > "$DEVNET_LOG" 2>&1 &
+
+    local pid=$!
+    echo "$pid" > "$DEVNET_PID"
+
+    # Wait for RPC to be ready
+    echo -ne "${DIM}  Waiting for Monad fork..."
+    for i in $(seq 1 60); do
+        if curl -s http://localhost:$DEVNET_PORT -X POST \
+            -H "Content-Type: application/json" \
+            -d '{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}' &>/dev/null; then
+            echo -e " ready!${NC}"
+            break
+        fi
+        echo -n "."
+        sleep 0.5
+    done
+
+    if ! is_running; then
+        echo -e "\n${RED}Failed to start devnet. Check $DEVNET_LOG${NC}"
+        exit 1
+    fi
+
+    local fork_block
+    fork_block=$(get_block)
+
+    # Save state
+    cat > "$DEVNET_STATE" << EOF
+{
+    "pid": $pid,
+    "port": $DEVNET_PORT,
+    "chain_id": $MONAD_CHAIN_ID,
+    "fork_rpc": "$MONAD_RPC",
+    "fork_block": $fork_block,
+    "started": "$(date -Iseconds)"
+}
+EOF
+
+    echo ""
+    echo -e "${GREEN}${BOLD}  Monad devnet running!${NC}"
+    echo ""
+    echo -e "  ${BOLD}RPC${NC}          http://localhost:$DEVNET_PORT"
+    echo -e "  ${BOLD}Chain ID${NC}     $MONAD_CHAIN_ID (Monad)"
+    echo -e "  ${BOLD}Fork block${NC}   #$fork_block"
+    echo -e "  ${BOLD}Block time${NC}   1s"
+    echo ""
+    echo -e "  ${BOLD}What this gives you:${NC}"
+    echo -e "    Full Monad mainnet state forked locally"
+    echo -e "    All existing contracts, balances, storage"
+    echo -e "    10 dev wallets with ${DEV_BALANCE} MON each"
+    echo -e "    Test against real DEX liquidity, real contracts"
+    echo ""
+    echo -e "  ${BOLD}Dev Wallets${NC} (${DEV_BALANCE} MON each):"
+    for i in "${!DEV_WALLETS[@]}"; do
+        echo -e "  ${DIM}  [$i]${NC} ${DEV_WALLETS[$i]}"
+    done
+    echo ""
+    echo -e "  ${DIM}Logs: $DEVNET_LOG${NC}"
+    echo ""
+    echo -e "  ${CYAN}Add to MetaMask:${NC}"
+    echo -e "    Network: EmpowerOS Devnet"
+    echo -e "    RPC URL: http://localhost:$DEVNET_PORT"
+    echo -e "    Chain ID: $MONAD_CHAIN_ID"
+    echo -e "    Symbol: MON"
+    echo ""
+    echo -e "  ${CYAN}Deploy to your local fork:${NC}"
+    echo -e "    empoweros-deploy  (select 'devnet' network)"
+    echo -e "    forge create --rpc-url http://localhost:$DEVNET_PORT --private-key 0xac09...ff80 ..."
+}
+
+cmd_stop() {
+    if ! is_running; then
+        echo -e "${YELLOW}Devnet is not running${NC}"
+        return 0
+    fi
+
+    local pid
+    pid=$(cat "$DEVNET_PID")
+    kill "$pid" 2>/dev/null
+    rm -f "$DEVNET_PID"
+    echo -e "${GREEN}Devnet stopped (PID $pid)${NC}"
+}
+
+cmd_status() {
+    if is_running; then
+        local pid block fork_block
+        pid=$(cat "$DEVNET_PID")
+        block=$(get_block)
+        fork_block=$(python3 -c "import json; print(json.load(open('$DEVNET_STATE'))['fork_block'])" 2>/dev/null || echo "?")
+
+        echo -e "${GREEN}${BOLD}Monad Devnet: RUNNING${NC}"
+        echo -e "  PID:         $pid"
+        echo -e "  RPC:         http://localhost:$DEVNET_PORT"
+        echo -e "  Chain ID:    $MONAD_CHAIN_ID (Monad)"
+        echo -e "  Fork block:  #$fork_block"
+        echo -e "  Current:     #$block"
+        echo ""
+        echo -e "  ${BOLD}Balances:${NC}"
+        for i in "${!DEV_WALLETS[@]}"; do
+            local bal
+            bal=$(get_balance "${DEV_WALLETS[$i]}")
+            echo -e "    ${DIM}[$i]${NC} ${DEV_WALLETS[$i]:0:10}...  ${CYAN}$bal MON${NC}"
+        done
+    else
+        echo -e "${RED}${BOLD}Monad Devnet: STOPPED${NC}"
+        echo -e "  Start with: empoweros-devnet start"
+    fi
+}
+
+cmd_reset() {
+    cmd_stop 2>/dev/null || true
+    rm -f "$DEVNET_LOG" "$DEVNET_STATE" "$DEVNET_DIR/snapshots.txt"
+    echo -e "${GREEN}Devnet state reset${NC}"
+    cmd_start "$@"
+}
+
+cmd_logs() {
+    if [ -f "$DEVNET_LOG" ]; then
+        tail -f "$DEVNET_LOG"
+    else
+        echo -e "${RED}No log file found${NC}"
+    fi
+}
+
+cmd_fund() {
+    if ! is_running; then
+        echo -e "${RED}Devnet is not running. Start with: empoweros-devnet start${NC}"
+        exit 1
+    fi
+
+    local addr="${1:-}"
+    local amount="${2:-100}"
+
+    if [ -z "$addr" ]; then
+        echo "Usage: empoweros-devnet fund <address> [amount_in_MON]"
+        exit 1
+    fi
+
+    # Get current balance, add the requested amount on top
+    local current_raw
+    current_raw=$(curl -s -X POST http://localhost:$DEVNET_PORT \
+        -H "Content-Type: application/json" \
+        -d "{\"jsonrpc\":\"2.0\",\"method\":\"eth_getBalance\",\"params\":[\"$addr\",\"latest\"],\"id\":1}" 2>/dev/null)
+
+    local new_hex
+    new_hex=$(python3 -c "
+import json
+r = json.loads('$current_raw')
+current = int(r.get('result', '0x0'), 16)
+add = int($amount * 1e18)
+print(hex(current + add))
+")
+
+    curl -s -X POST http://localhost:$DEVNET_PORT \
+        -H "Content-Type: application/json" \
+        -d "{\"jsonrpc\":\"2.0\",\"method\":\"anvil_setBalance\",\"params\":[\"$addr\",\"$new_hex\"],\"id\":1}" > /dev/null
+
+    echo -e "${GREEN}Added $amount MON to $addr on local fork${NC}"
+}
+
+cmd_snapshot() {
+    if ! is_running; then
+        echo -e "${RED}Devnet is not running${NC}"
+        exit 1
+    fi
+
+    local result
+    result=$(curl -s -X POST http://localhost:$DEVNET_PORT \
+        -H "Content-Type: application/json" \
+        -d '{"jsonrpc":"2.0","method":"evm_snapshot","params":[],"id":1}')
+
+    local snap_id
+    snap_id=$(echo "$result" | python3 -c "import sys,json; print(json.load(sys.stdin)['result'])")
+    echo -e "${GREEN}Snapshot created: $snap_id${NC}"
+    echo "$snap_id" >> "$DEVNET_DIR/snapshots.txt"
+}
+
+cmd_revert() {
+    if ! is_running; then
+        echo -e "${RED}Devnet is not running${NC}"
+        exit 1
+    fi
+
+    local snap_id="${1:-}"
+    if [ -z "$snap_id" ] && [ -f "$DEVNET_DIR/snapshots.txt" ]; then
+        snap_id=$(tail -1 "$DEVNET_DIR/snapshots.txt")
+    fi
+
+    if [ -z "$snap_id" ]; then
+        echo "Usage: empoweros-devnet revert [snapshot_id]"
+        exit 1
+    fi
+
+    curl -s -X POST http://localhost:$DEVNET_PORT \
+        -H "Content-Type: application/json" \
+        -d "{\"jsonrpc\":\"2.0\",\"method\":\"evm_revert\",\"params\":[\"$snap_id\"],\"id\":1}" > /dev/null
+
+    echo -e "${GREEN}Reverted to snapshot: $snap_id${NC}"
+}
+
+# ── tmux output ──────────────────────────────
+cmd_tmux() {
+    if is_running; then
+        local block
+        block=$(get_block)
+        echo "devnet:#$block"
+    else
+        echo "devnet:off"
+    fi
+}
+
+# ── Waybar JSON output (for custom module) ───
+cmd_waybar() {
+    if is_running; then
+        local block
+        block=$(get_block)
+        echo "{\"text\": \" #$block\", \"class\": \"active\", \"tooltip\": \"Monad Fork | block #$block | localhost:$DEVNET_PORT\"}"
+    else
+        echo "{\"text\": \" off\", \"class\": \"inactive\", \"tooltip\": \"Monad devnet stopped | empoweros-devnet start\"}"
+    fi
+}
+
+# ── Main ─────────────────────────────────
+case "${1:-help}" in
+    start)   shift; cmd_start "$@" ;;
+    stop)    cmd_stop ;;
+    status)  cmd_status ;;
+    reset)   shift; cmd_reset "$@" ;;
+    logs)    cmd_logs ;;
+    fund)    shift; cmd_fund "$@" ;;
+    snapshot) cmd_snapshot ;;
+    revert)  shift; cmd_revert "$@" ;;
+    tmux)    cmd_tmux ;;
+    waybar)  cmd_waybar ;;
+    help|*)
+        header
+        echo -e "  ${BOLD}Usage:${NC} empoweros-devnet <command>"
+        echo ""
+        echo -e "  ${BOLD}How it works:${NC}"
+        echo -e "    Forks Monad mainnet locally using Anvil."
+        echo -e "    You get the full chain state (contracts, balances,"
+        echo -e "    DEX liquidity, everything) running on localhost."
+        echo -e "    Deploy and test against real state without spending gas."
+        echo ""
+        echo -e "  ${BOLD}Commands:${NC}"
+        echo -e "    start             Fork Monad mainnet (latest block)"
+        echo -e "    start <block>     Fork from specific block number"
+        echo -e "    stop              Stop devnet"
+        echo -e "    status            Show devnet status + balances"
+        echo -e "    reset             Stop, clear state, restart fresh fork"
+        echo -e "    logs              Tail devnet logs"
+        echo -e "    fund <addr> [amt] Set address balance (default 100 MON)"
+        echo -e "    snapshot          Create state snapshot"
+        echo -e "    revert [id]       Revert to snapshot"
+        echo -e "    waybar            JSON output for Waybar module"
+        echo ""
+        ;;
+esac

@@ -1,0 +1,13 @@
+# EmpowerOS Light Theme — Catppuccin Latte inspired
+# Name: empowerlight
+
+accent = "#7287fd"
+bg = "#eff1f5"
+surface0 = "#ccd0da"
+overlay0 = "#9ca0b0"
+fg = "#4c4f69"
+red = "#d20f39"
+green = "#40a02b"
+yellow = "#df8e1d"
+blue = "#1e66f5"
+purple = "#8839ef"

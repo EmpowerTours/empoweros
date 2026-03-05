@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Switch EmpowerOS theme
+# Usage: empoweros-theme <theme_name>
+
+EMPOWEROS_DIR="${EMPOWEROS_DIR:-$HOME/.local/share/empoweros/repo}"
+
+if [ ! -d "$EMPOWEROS_DIR" ]; then
+    echo "EmpowerOS not found at $EMPOWEROS_DIR"
+    exit 1
+fi
+
+exec bash "$EMPOWEROS_DIR/themes/engine.sh" "$@"

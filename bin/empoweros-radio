@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ╔═══════════════════════════════════════╗
+# ║     EmpowerTours Live Radio          ║
+# ║  Stream from the desktop             ║
+# ╚═══════════════════════════════════════╝
+
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+YELLOW='\033[0;33m'
+CYAN='\033[0;36m'
+PURPLE='\033[0;35m'
+BOLD='\033[1m'
+DIM='\033[2m'
+NC='\033[0m'
+
+RADIO_DIR="$HOME/.empoweros/radio"
+RADIO_PID="$RADIO_DIR/player.pid"
+STREAM_URL="https://empowertours.xyz/api/radio/stream"
+STATION_NAME="EmpowerTours Live Radio"
+
+mkdir -p "$RADIO_DIR"
+
+header() {
+    echo -e "${PURPLE}"
+    echo "  ╔═══════════════════════════════════════╗"
+    echo "  ║      EmpowerTours Live Radio          ║"
+    echo "  ║   AI-generated music for builders     ║"
+    echo "  ╚═══════════════════════════════════════╝"
+    echo -e "${NC}"
+}
+
+is_playing() {
+    [ -f "$RADIO_PID" ] && kill -0 "$(cat "$RADIO_PID")" 2>/dev/null
+}
+
+get_player() {
+    for player in mpv ffplay vlc; do
+        if command -v "$player" &>/dev/null; then
+            echo "$player"
+            return
+        fi
+    done
+    echo ""
+}
+
+cmd_play() {
+    if is_playing; then
+        echo -e "${YELLOW}Already playing $STATION_NAME${NC}"
+        return 0
+    fi
+
+    local player
+    player=$(get_player)
+    if [ -z "$player" ]; then
+        echo -e "${RED}No audio player found. Install mpv: sudo pacman -S mpv${NC}"
+        exit 1
+    fi
+
+    echo -e "${GREEN}Playing: $STATION_NAME${NC}"
+
+    case "$player" in
+        mpv)
+            mpv --no-video --really-quiet --volume=70 "$STREAM_URL" &
+            ;;
+        ffplay)
+            ffplay -nodisp -autoexit -loglevel quiet -volume 70 "$STREAM_URL" &
+            ;;
+        vlc)
+            cvlc --no-video --quiet "$STREAM_URL" &
+            ;;
+    esac
+
+    echo "$!" > "$RADIO_PID"
+
+    if command -v notify-send &>/dev/null; then
+        notify-send -a "EmpowerOS" "Now Playing" "$STATION_NAME" -i audio-volume-high 2>/dev/null || true
+    fi
+}
+
+cmd_stop() {
+    if is_playing; then
+        kill "$(cat "$RADIO_PID")" 2>/dev/null
+        rm -f "$RADIO_PID"
+        echo -e "${YELLOW}Radio stopped${NC}"
+
+        if command -v notify-send &>/dev/null; then
+            notify-send -a "EmpowerOS" "Radio Stopped" "" -i audio-volume-muted 2>/dev/null || true
+        fi
+    else
+        echo -e "${DIM}Radio is not playing${NC}"
+    fi
+}
+
+cmd_toggle() {
+    if is_playing; then
+        cmd_stop
+    else
+        cmd_play
+    fi
+}
+
+cmd_status() {
+    header
+    if is_playing; then
+        echo -e "  ${GREEN}${BOLD}PLAYING${NC}  $STATION_NAME"
+        echo -e "  ${DIM}PID: $(cat "$RADIO_PID")${NC}"
+    else
+        echo -e "  ${DIM}Radio is stopped${NC}"
+        echo -e "  ${DIM}Run: empoweros-radio play${NC}"
+    fi
+    echo ""
+}
+
+# ── tmux ─────────────────────────────────
+cmd_tmux() {
+    if is_playing; then
+        echo "radio:on"
+    else
+        echo "radio:off"
+    fi
+}
+
+# ── Waybar ───────────────────────────────
+cmd_waybar() {
+    if is_playing; then
+        echo "{\"text\": \" Live\", \"class\": \"active\", \"tooltip\": \"$STATION_NAME | Click to stop\"}"
+    else
+        echo "{\"text\": \" Radio\", \"class\": \"inactive\", \"tooltip\": \"$STATION_NAME | Click to play\"}"
+    fi
+}
+
+# ── Main ─────────────────────────────────
+case "${1:-help}" in
+    play)    cmd_play ;;
+    stop)    cmd_stop ;;
+    toggle)  cmd_toggle ;;
+    status)  cmd_status ;;
+    waybar)  cmd_waybar ;;
+    tmux)    cmd_tmux ;;
+    help|*)
+        header
+        echo -e "  ${BOLD}Usage:${NC} empoweros-radio <command>"
+        echo ""
+        echo -e "  ${BOLD}Commands:${NC}"
+        echo -e "    play     Start streaming"
+        echo -e "    stop     Stop playback"
+        echo -e "    toggle   Play/pause toggle"
+        echo -e "    status   Show status"
+        echo -e "    tmux     Plain-text output for tmux status bar"
+        echo -e "    waybar   JSON output for Waybar"
+        echo ""
+        echo -e "  ${BOLD}tmux shortcut:${NC} Ctrl-a + R (toggle)"
+        echo ""
+        ;;
+esac

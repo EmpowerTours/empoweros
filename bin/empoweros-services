@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ╔═══════════════════════════════════════╗
+# ║    EmpowerOS Service Manager          ║
+# ║  Unified control for all services     ║
+# ╚═══════════════════════════════════════╝
+
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+BLUE='\033[0;34m'
+YELLOW='\033[0;33m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+DIM='\033[2m'
+NC='\033[0m'
+
+log() { echo -e "${GREEN}[services]${NC} $1"; }
+warn() { echo -e "${RED}[services]${NC} $1"; }
+
+# Service definitions: name, start command, PID file
+declare -A SERVICE_START SERVICE_PID SERVICE_DESC
+
+SERVICE_START[devnet]="empoweros-devnet start"
+SERVICE_PID[devnet]="$HOME/.empoweros/devnet/anvil.pid"
+SERVICE_DESC[devnet]="Monad devnet fork"
+
+SERVICE_START[radio]="empoweros-radio play"
+SERVICE_PID[radio]="$HOME/.empoweros/radio/player.pid"
+SERVICE_DESC[radio]="Live radio stream"
+
+SERVICE_START[tunnel]="empoweros-tunnel start"
+SERVICE_PID[tunnel]="$HOME/.empoweros/tunnel/cloudflared.pid"
+SERVICE_DESC[tunnel]="Cloudflare Tunnel"
+
+SERVICE_START[studio]="empoweros-studio start"
+SERVICE_PID[studio]="$HOME/.empoweros/studio/server.pid"
+SERVICE_DESC[studio]="Studio audio/voice server"
+
+SERVICES=(devnet radio tunnel studio)
+
+is_running() {
+    local name="$1"
+    local pid_file="${SERVICE_PID[$name]}"
+    [ -f "$pid_file" ] && kill -0 "$(cat "$pid_file" 2>/dev/null)" 2>/dev/null
+}
+
+cmd_start() {
+    local targets=("${@:-${SERVICES[@]}}")
+
+    echo -e "${CYAN}${BOLD}  Starting EmpowerOS Services${NC}"
+    echo ""
+
+    for svc in "${targets[@]}"; do
+        if [ -z "${SERVICE_START[$svc]+x}" ]; then
+            warn "Unknown service: $svc"
+            continue
+        fi
+
+        if is_running "$svc"; then
+            echo -e "  ${GREEN}*${NC} ${svc}: already running"
+        else
+            echo -ne "  ${BLUE}>${NC} Starting ${svc}... "
+            eval "${SERVICE_START[$svc]}" > /dev/null 2>&1 &
+            sleep 1
+            if is_running "$svc"; then
+                echo -e "${GREEN}OK${NC}"
+            else
+                echo -e "${YELLOW}check manually${NC}"
+            fi
+        fi
+    done
+    echo ""
+}
+
+cmd_stop() {
+    local targets=("${@:-${SERVICES[@]}}")
+
+    echo -e "${CYAN}${BOLD}  Stopping EmpowerOS Services${NC}"
+    echo ""
+
+    for svc in "${targets[@]}"; do
+        if [ -z "${SERVICE_PID[$svc]+x}" ]; then
+            warn "Unknown service: $svc"
+            continue
+        fi
+
+        local pid_file="${SERVICE_PID[$svc]}"
+        if is_running "$svc"; then
+            kill "$(cat "$pid_file")" 2>/dev/null
+            rm -f "$pid_file"
+            echo -e "  ${GREEN}*${NC} ${svc}: stopped"
+        else
+            echo -e "  ${DIM}o${NC} ${svc}: not running"
+        fi
+    done
+    echo ""
+}
+
+cmd_status() {
+    echo -e "${CYAN}${BOLD}  EmpowerOS Services${NC}"
+    echo ""
+
+    for svc in "${SERVICES[@]}"; do
+        if is_running "$svc"; then
+            local pid
+            pid=$(cat "${SERVICE_PID[$svc]}" 2>/dev/null)
+            echo -e "  ${GREEN}*${NC} ${BOLD}${svc}${NC}: ${GREEN}running${NC} (PID $pid)  ${DIM}${SERVICE_DESC[$svc]}${NC}"
+        else
+            echo -e "  ${DIM}o${NC} ${BOLD}${svc}${NC}: stopped  ${DIM}${SERVICE_DESC[$svc]}${NC}"
+        fi
+    done
+    echo ""
+}
+
+cmd_restart() {
+    cmd_stop "$@"
+    sleep 1
+    cmd_start "$@"
+}
+
+case "${1:-status}" in
+    start)   shift; cmd_start "$@" ;;
+    stop)    shift; cmd_stop "$@" ;;
+    restart) shift; cmd_restart "$@" ;;
+    status)  cmd_status ;;
+    help|*)
+        echo -e "${CYAN}${BOLD}empoweros-services${NC} — Manage all EmpowerOS background services"
+        echo ""
+        echo -e "  ${BOLD}Usage:${NC} empoweros-services <command> [service...]"
+        echo ""
+        echo -e "  ${BOLD}Commands:${NC}"
+        echo -e "    start [svc]    Start services (all by default)"
+        echo -e "    stop [svc]     Stop services"
+        echo -e "    restart [svc]  Restart services"
+        echo -e "    status         Show all service status"
+        echo ""
+        echo -e "  ${BOLD}Services:${NC} devnet, radio, tunnel, studio"
+        echo ""
+        echo -e "  ${BOLD}Examples:${NC}"
+        echo -e "    empoweros-services start           Start all"
+        echo -e "    empoweros-services start devnet     Start devnet only"
+        echo -e "    empoweros-services stop radio       Stop radio"
+        echo ""
+        ;;
+esac

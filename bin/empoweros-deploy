@@ -1,0 +1,560 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ╔═══════════════════════════════════════╗
+# ║    EmpowerOS Contract Deploy TUI     ║
+# ║  Interactive Foundry deploy + verify  ║
+# ╚═══════════════════════════════════════╝
+
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+RED='\033[0;31m'
+YELLOW='\033[0;33m'
+CYAN='\033[0;36m'
+PURPLE='\033[0;35m'
+BOLD='\033[1m'
+DIM='\033[2m'
+NC='\033[0m'
+
+DEPLOY_DIR="$HOME/.empoweros/deployments"
+KEYSTORE_DIR="$HOME/.empoweros/keystores"
+HISTORY_FILE="$DEPLOY_DIR/history.jsonl"
+FOUNDRY_BIN="${FOUNDRY_BIN:-$HOME/.foundry/bin}"
+
+mkdir -p "$DEPLOY_DIR" "$KEYSTORE_DIR"
+
+# ── Networks (Monad only) ────────────────
+declare -A NETWORK_NAME NETWORK_RPC NETWORK_CHAIN NETWORK_EXPLORER NETWORK_VERIFY_URL NETWORK_API_KEY
+NETWORKS=("devnet" "testnet" "monad")
+
+NETWORK_NAME[devnet]="Monad Devnet (Local Fork)"
+NETWORK_RPC[devnet]="http://localhost:8545"
+NETWORK_CHAIN[devnet]="143"
+NETWORK_EXPLORER[devnet]=""
+NETWORK_VERIFY_URL[devnet]=""
+NETWORK_API_KEY[devnet]=""
+
+NETWORK_NAME[testnet]="Monad Testnet"
+NETWORK_RPC[testnet]="https://testnet-rpc.monad.xyz"
+NETWORK_CHAIN[testnet]="10143"
+NETWORK_EXPLORER[testnet]="https://testnet.monadexplorer.com"
+NETWORK_VERIFY_URL[testnet]="https://api.etherscan.io/v2/api?chainid=10143"
+NETWORK_API_KEY[testnet]=""
+
+NETWORK_NAME[monad]="Monad Mainnet"
+NETWORK_RPC[monad]="https://rpc.monad.xyz"
+NETWORK_CHAIN[monad]="143"
+NETWORK_EXPLORER[monad]="https://monadexplorer.com"
+NETWORK_VERIFY_URL[monad]="https://api.etherscan.io/v2/api?chainid=143"
+NETWORK_API_KEY[monad]=""
+
+# ── UI Helpers ───────────────────────────
+header() {
+    clear
+    echo -e "${CYAN}"
+    echo "  ╔═══════════════════════════════════════════════════╗"
+    echo "  ║          EmpowerOS Contract Deployer              ║"
+    echo "  ║     Interactive deploy, verify & manage           ║"
+    echo "  ╚═══════════════════════════════════════════════════╝"
+    echo -e "${NC}"
+}
+
+divider() {
+    echo -e "${DIM}  ─────────────────────────────────────────────────${NC}"
+}
+
+prompt() {
+    echo -ne "  ${CYAN}>${NC} "
+    read -r REPLY
+}
+
+menu_select() {
+    local title="$1"
+    shift
+    local options=("$@")
+
+    echo -e "\n  ${BOLD}$title${NC}\n"
+    for i in "${!options[@]}"; do
+        echo -e "    ${CYAN}[$((i+1))]${NC} ${options[$i]}"
+    done
+    echo ""
+    echo -ne "  ${CYAN}Select [1-${#options[@]}]:${NC} "
+    read -r choice
+    echo "$((choice - 1))"
+}
+
+confirm() {
+    echo -ne "\n  ${YELLOW}$1 [y/N]:${NC} "
+    read -r yn
+    [[ "$yn" =~ ^[Yy] ]]
+}
+
+# ── Step 1: Select Network ──────────────
+select_network() {
+    header
+    local labels=()
+    for net in "${NETWORKS[@]}"; do
+        local status=""
+        if [ "$net" = "devnet" ]; then
+            if [ -f "$HOME/.empoweros/devnet/anvil.pid" ] && kill -0 "$(cat "$HOME/.empoweros/devnet/anvil.pid" 2>/dev/null)" 2>/dev/null; then
+                status="${GREEN}(running)${NC}"
+            else
+                status="${RED}(stopped)${NC}"
+            fi
+        fi
+        labels+=("${NETWORK_NAME[$net]} ${DIM}(chain ${NETWORK_CHAIN[$net]})${NC} $status")
+    done
+
+    local idx
+    idx=$(menu_select "Select Network" "${labels[@]}")
+
+    if [ "$idx" -lt 0 ] || [ "$idx" -ge "${#NETWORKS[@]}" ]; then
+        echo -e "  ${RED}Invalid selection${NC}"
+        exit 1
+    fi
+
+    SELECTED_NETWORK="${NETWORKS[$idx]}"
+    SELECTED_RPC="${NETWORK_RPC[$SELECTED_NETWORK]}"
+    SELECTED_CHAIN="${NETWORK_CHAIN[$SELECTED_NETWORK]}"
+    SELECTED_VERIFY_URL="${NETWORK_VERIFY_URL[$SELECTED_NETWORK]}"
+
+    echo -e "\n  ${GREEN}Network: ${NETWORK_NAME[$SELECTED_NETWORK]}${NC}"
+    echo -e "  ${DIM}RPC: $SELECTED_RPC${NC}"
+
+    # Check devnet is running
+    if [ "$SELECTED_NETWORK" = "devnet" ]; then
+        if ! curl -s http://localhost:8545 -X POST -H "Content-Type: application/json" \
+            -d '{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}' &>/dev/null; then
+            echo -e "\n  ${RED}Devnet is not running!${NC}"
+            if confirm "Start devnet now?"; then
+                empoweros-devnet start
+            else
+                exit 1
+            fi
+        fi
+    fi
+}
+
+# ── Step 2: Select Contract ─────────────
+select_contract() {
+    header
+    echo -e "  ${BOLD}Network:${NC} ${NETWORK_NAME[$SELECTED_NETWORK]}"
+    divider
+
+    echo -e "\n  ${BOLD}Find Solidity contracts${NC}\n"
+    echo -e "  ${DIM}Searching current directory and common paths...${NC}\n"
+
+    local search_dirs=("." "$HOME/projects" "$HOME/contracts")
+    local contracts=()
+    local contract_paths=()
+
+    for dir in "${search_dirs[@]}"; do
+        if [ -d "$dir" ]; then
+            while IFS= read -r -d '' file; do
+                # Skip test/script/lib files
+                local relpath="${file#./}"
+                if [[ "$relpath" == *"/test/"* ]] || [[ "$relpath" == *"/script/"* ]] || \
+                   [[ "$relpath" == *"/lib/"* ]] || [[ "$relpath" == *"node_modules"* ]] || \
+                   [[ "$relpath" == *".t.sol" ]] || [[ "$relpath" == *".s.sol" ]]; then
+                    continue
+                fi
+                contracts+=("$(basename "$file" .sol) ${DIM}($relpath)${NC}")
+                contract_paths+=("$file")
+            done < <(find "$dir" -maxdepth 5 -name "*.sol" -type f -print0 2>/dev/null)
+        fi
+    done
+
+    if [ ${#contracts[@]} -eq 0 ]; then
+        echo -e "  ${RED}No .sol files found.${NC}"
+        echo -ne "  ${CYAN}Enter path to .sol file:${NC} "
+        read -r CONTRACT_PATH
+        CONTRACT_NAME=$(basename "$CONTRACT_PATH" .sol)
+        return
+    fi
+
+    # Show max 20 contracts
+    local show_count=${#contracts[@]}
+    [ "$show_count" -gt 20 ] && show_count=20
+
+    local display_contracts=("${contracts[@]:0:$show_count}")
+    display_contracts+=("${PURPLE}Enter path manually${NC}")
+
+    local idx
+    idx=$(menu_select "Select Contract" "${display_contracts[@]}")
+
+    if [ "$idx" -eq "$show_count" ]; then
+        echo -ne "\n  ${CYAN}Path to .sol file:${NC} "
+        read -r CONTRACT_PATH
+        CONTRACT_NAME=$(basename "$CONTRACT_PATH" .sol)
+    elif [ "$idx" -ge 0 ] && [ "$idx" -lt "$show_count" ]; then
+        CONTRACT_PATH="${contract_paths[$idx]}"
+        CONTRACT_NAME=$(basename "$CONTRACT_PATH" .sol)
+        echo -e "\n  ${GREEN}Contract: $CONTRACT_NAME${NC}"
+        echo -e "  ${DIM}Path: $CONTRACT_PATH${NC}"
+    else
+        echo -e "  ${RED}Invalid selection${NC}"
+        exit 1
+    fi
+
+    # Check for multiple contracts in file
+    local contract_names
+    contract_names=$(grep -E "^contract [A-Za-z]" "$CONTRACT_PATH" | awk '{print $2}' | tr -d '{')
+    local count
+    count=$(echo "$contract_names" | wc -l)
+
+    if [ "$count" -gt 1 ]; then
+        echo -e "\n  ${YELLOW}Multiple contracts found in file:${NC}"
+        local cnames=()
+        while IFS= read -r name; do
+            cnames+=("$name")
+        done <<< "$contract_names"
+
+        local cidx
+        cidx=$(menu_select "Which contract to deploy?" "${cnames[@]}")
+        CONTRACT_NAME="${cnames[$cidx]}"
+    fi
+
+    echo -e "  ${GREEN}Deploying: $CONTRACT_NAME${NC}"
+}
+
+# ── Step 3: Constructor Args ────────────
+get_constructor_args() {
+    header
+    echo -e "  ${BOLD}Network:${NC} ${NETWORK_NAME[$SELECTED_NETWORK]}"
+    echo -e "  ${BOLD}Contract:${NC} $CONTRACT_NAME"
+    divider
+
+    CONSTRUCTOR_ARGS=""
+
+    # Parse constructor from source
+    local constructor_line
+    constructor_line=$(grep -A5 "constructor(" "$CONTRACT_PATH" | head -6)
+
+    if echo "$constructor_line" | grep -q "constructor()"; then
+        echo -e "\n  ${DIM}No constructor arguments needed${NC}"
+        return
+    fi
+
+    if echo "$constructor_line" | grep -qE "constructor\s*\("; then
+        echo -e "\n  ${BOLD}Constructor:${NC}"
+        echo -e "  ${DIM}$constructor_line${NC}"
+        echo ""
+        echo -e "  ${BOLD}Enter constructor arguments${NC}"
+        echo -e "  ${DIM}Space-separated. Addresses in quotes. Arrays as [a,b,c]${NC}"
+        echo ""
+        echo -ne "  ${CYAN}Args:${NC} "
+        read -r CONSTRUCTOR_ARGS
+    fi
+}
+
+# ── Step 4: Select Wallet ───────────────
+select_wallet() {
+    header
+    echo -e "  ${BOLD}Network:${NC} ${NETWORK_NAME[$SELECTED_NETWORK]}"
+    echo -e "  ${BOLD}Contract:${NC} $CONTRACT_NAME"
+    divider
+
+    echo -e "\n  ${BOLD}Select Wallet${NC}\n"
+
+    local wallet_options=()
+
+    # Check for encrypted keystores (secure, recommended)
+    local keystores=()
+    if [ -d "$HOME/.foundry/keystores" ]; then
+        while IFS= read -r ks; do
+            [ -n "$ks" ] && keystores+=("$(basename "$ks")")
+        done < <(find "$HOME/.foundry/keystores" -type f 2>/dev/null)
+    fi
+
+    if [ ${#keystores[@]} -gt 0 ]; then
+        for ks in "${keystores[@]}"; do
+            local ks_addr
+            ks_addr=$("$FOUNDRY_BIN/cast" wallet address --account "$ks" 2>/dev/null || echo "")
+            local ks_short=""
+            [ -n "$ks_addr" ] && ks_short=" ${DIM}(${ks_addr:0:6}...${ks_addr: -4})${NC}"
+            wallet_options+=("${GREEN}Keystore: ${BOLD}$ks${NC}$ks_short ${GREEN}[encrypted]${NC}")
+        done
+    fi
+
+    if [ "$SELECTED_NETWORK" = "devnet" ]; then
+        wallet_options+=("${GREEN}Devnet wallet #0 (10000 MON)${NC}")
+    fi
+
+    wallet_options+=("${YELLOW}Import key into keystore first${NC}")
+    wallet_options+=("${DIM}Paste raw private key (not recommended)${NC}")
+
+    local idx
+    idx=$(menu_select "Wallet" "${wallet_options[@]}")
+
+    WALLET_FLAG=""
+    local ks_count=${#keystores[@]}
+    local devnet_idx=$ks_count
+    local import_idx=$((ks_count + 1))
+    local raw_idx=$((ks_count + 2))
+
+    if [ "$SELECTED_NETWORK" = "devnet" ]; then
+        import_idx=$((ks_count + 1))
+        raw_idx=$((ks_count + 2))
+    else
+        # No devnet option, shift indices
+        import_idx=$ks_count
+        raw_idx=$((ks_count + 1))
+    fi
+
+    if [ "$idx" -lt "$ks_count" ]; then
+        # Encrypted keystore (secure path)
+        local ks_name="${keystores[$idx]}"
+        echo -ne "\n  ${CYAN}Password for $ks_name:${NC} "
+        read -rs WALLET_PASS
+        echo ""
+        WALLET_FLAG="--account $ks_name --password $WALLET_PASS"
+    elif [ "$SELECTED_NETWORK" = "devnet" ] && [ "$idx" -eq "$ks_count" ]; then
+        # Devnet default wallet
+        WALLET_FLAG="--private-key 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+    elif [ "$idx" -eq "$import_idx" ]; then
+        # Import first
+        echo ""
+        echo -e "  ${BLUE}Launching keystore import...${NC}"
+        empoweros-keystore import
+        echo ""
+        echo -e "  ${YELLOW}Restart deploy to use the new keystore.${NC}"
+        exit 0
+    elif [ "$idx" -eq "$raw_idx" ]; then
+        # Raw private key (discouraged)
+        echo ""
+        echo -e "  ${YELLOW}WARNING: Pasting raw keys is not recommended.${NC}"
+        echo -e "  ${DIM}Use 'empoweros-keystore import' to encrypt your key instead.${NC}"
+        echo -ne "\n  ${CYAN}Private key (0x...):${NC} "
+        read -rs pk
+        echo ""
+        WALLET_FLAG="--private-key $pk"
+    fi
+}
+
+# ── Step 5: Review & Deploy ─────────────
+review_and_deploy() {
+    header
+    echo -e "  ${BOLD}${YELLOW}DEPLOYMENT REVIEW${NC}\n"
+    divider
+    echo -e "  ${BOLD}Network:${NC}     ${NETWORK_NAME[$SELECTED_NETWORK]} (chain ${SELECTED_CHAIN})"
+    echo -e "  ${BOLD}RPC:${NC}         $SELECTED_RPC"
+    echo -e "  ${BOLD}Contract:${NC}    $CONTRACT_NAME"
+    echo -e "  ${BOLD}Source:${NC}      $CONTRACT_PATH"
+    [ -n "$CONSTRUCTOR_ARGS" ] && echo -e "  ${BOLD}Args:${NC}        $CONSTRUCTOR_ARGS"
+    divider
+
+    # Estimate gas
+    echo -e "\n  ${DIM}Compiling...${NC}"
+    local project_root
+    project_root=$(dirname "$CONTRACT_PATH")
+    # Walk up to find foundry.toml
+    while [ "$project_root" != "/" ] && [ ! -f "$project_root/foundry.toml" ]; do
+        project_root=$(dirname "$project_root")
+    done
+    [ "$project_root" = "/" ] && project_root=$(dirname "$CONTRACT_PATH")
+
+    if ! "$FOUNDRY_BIN/forge" build --root "$project_root" 2>/dev/null; then
+        echo -e "  ${RED}Compilation failed!${NC}"
+        "$FOUNDRY_BIN/forge" build --root "$project_root" 2>&1 | tail -20
+        exit 1
+    fi
+    echo -e "  ${GREEN}Compilation successful${NC}"
+
+    if ! confirm "Deploy $CONTRACT_NAME to ${NETWORK_NAME[$SELECTED_NETWORK]}?"; then
+        echo -e "  ${YELLOW}Cancelled${NC}"
+        exit 0
+    fi
+
+    echo ""
+    echo -e "  ${BOLD}Deploying...${NC}"
+    divider
+
+    # All Monad networks use legacy tx type
+    local legacy_flag="--legacy"
+
+    # Extra warning for mainnet
+    if [ "$SELECTED_NETWORK" = "monad" ]; then
+        echo -e "  ${RED}${BOLD}WARNING: This is MAINNET. Real MON will be spent.${NC}"
+        if ! confirm "Are you sure?"; then
+            echo -e "  ${YELLOW}Cancelled${NC}"
+            exit 0
+        fi
+    fi
+
+    local deploy_cmd="$FOUNDRY_BIN/forge create \
+        --rpc-url $SELECTED_RPC \
+        $WALLET_FLAG \
+        $legacy_flag \
+        --optimizer-runs 200 \
+        $CONTRACT_PATH:$CONTRACT_NAME"
+
+    [ -n "$CONSTRUCTOR_ARGS" ] && deploy_cmd="$deploy_cmd --constructor-args $CONSTRUCTOR_ARGS"
+
+    echo -e "  ${DIM}$deploy_cmd${NC}\n"
+
+    local output
+    if output=$(eval "$deploy_cmd" 2>&1); then
+        echo -e "  ${GREEN}${BOLD}DEPLOYED SUCCESSFULLY${NC}\n"
+
+        local deployed_addr
+        deployed_addr=$(echo "$output" | grep -i "deployed to" | grep -oE "0x[a-fA-F0-9]{40}" | head -1)
+        local tx_hash
+        tx_hash=$(echo "$output" | grep -i "transaction hash" | grep -oE "0x[a-fA-F0-9]{64}" | head -1)
+
+        echo -e "  ${BOLD}Address:${NC}  ${GREEN}$deployed_addr${NC}"
+        echo -e "  ${BOLD}Tx Hash:${NC}  $tx_hash"
+
+        if [ -n "${NETWORK_EXPLORER[$SELECTED_NETWORK]:-}" ] && [ -n "$deployed_addr" ]; then
+            echo -e "  ${BOLD}Explorer:${NC} ${NETWORK_EXPLORER[$SELECTED_NETWORK]}/address/$deployed_addr"
+        fi
+
+        # Save to history
+        echo "{\"timestamp\":\"$(date -Iseconds)\",\"network\":\"$SELECTED_NETWORK\",\"contract\":\"$CONTRACT_NAME\",\"address\":\"$deployed_addr\",\"tx\":\"$tx_hash\",\"source\":\"$CONTRACT_PATH\"}" >> "$HISTORY_FILE"
+
+        # Verify if explorer available
+        if [ -n "$SELECTED_VERIFY_URL" ] && [ "$SELECTED_NETWORK" != "devnet" ] && [ -n "$deployed_addr" ]; then
+            echo ""
+            if confirm "Verify contract on explorer?"; then
+                verify_contract "$deployed_addr" "$project_root"
+            fi
+        fi
+    else
+        echo -e "  ${RED}${BOLD}DEPLOYMENT FAILED${NC}\n"
+        echo "$output" | tail -20
+    fi
+}
+
+# ── Verify ───────────────────────────────
+verify_contract() {
+    local addr="$1"
+    local root="$2"
+
+    echo -e "\n  ${BOLD}Verifying...${NC}"
+
+    local api_key_flag=""
+    if [ -n "${NETWORK_API_KEY[$SELECTED_NETWORK]:-}" ]; then
+        api_key_flag="--etherscan-api-key ${NETWORK_API_KEY[$SELECTED_NETWORK]}"
+    fi
+
+    local constructor_args_flag=""
+    if [ -n "$CONSTRUCTOR_ARGS" ]; then
+        # Try to encode constructor args
+        local encoded
+        if encoded=$("$FOUNDRY_BIN/cast" abi-encode "constructor($CONSTRUCTOR_ARGS)" 2>/dev/null); then
+            constructor_args_flag="--constructor-args ${encoded#0x}"
+        fi
+    fi
+
+    local verify_cmd="$FOUNDRY_BIN/forge verify-contract \
+        $addr \
+        $CONTRACT_NAME \
+        --verifier etherscan \
+        --verifier-url \"$SELECTED_VERIFY_URL\" \
+        $api_key_flag \
+        $constructor_args_flag \
+        --optimizer-runs 200 \
+        --root \"$root\""
+
+    if eval "$verify_cmd" 2>&1; then
+        echo -e "\n  ${GREEN}Verification submitted!${NC}"
+    else
+        echo -e "\n  ${YELLOW}Verification may have failed. You can try manually:${NC}"
+        echo -e "  ${DIM}$verify_cmd${NC}"
+    fi
+}
+
+# ── History ──────────────────────────────
+cmd_history() {
+    header
+    echo -e "  ${BOLD}Deployment History${NC}\n"
+
+    if [ ! -f "$HISTORY_FILE" ] || [ ! -s "$HISTORY_FILE" ]; then
+        echo -e "  ${DIM}No deployments yet${NC}"
+        return
+    fi
+
+    echo -e "  ${DIM}%-20s %-15s %-44s %s${NC}" "Time" "Network" "Address" "Contract"
+    divider
+
+    while IFS= read -r line; do
+        local ts net contract addr
+        ts=$(echo "$line" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d['timestamp'][:16])" 2>/dev/null)
+        net=$(echo "$line" | python3 -c "import sys,json; print(json.load(sys.stdin)['network'])" 2>/dev/null)
+        contract=$(echo "$line" | python3 -c "import sys,json; print(json.load(sys.stdin)['contract'])" 2>/dev/null)
+        addr=$(echo "$line" | python3 -c "import sys,json; print(json.load(sys.stdin)['address'])" 2>/dev/null)
+        echo -e "  ${DIM}$ts${NC}  ${CYAN}$net${NC}  ${GREEN}$addr${NC}  $contract"
+    done < "$HISTORY_FILE"
+
+    echo ""
+}
+
+# ── Quick Deploy (non-interactive) ──────
+cmd_quick() {
+    local network="${1:-devnet}"
+    local contract_path="${2:-}"
+    local contract_name="${3:-}"
+
+    if [ -z "$contract_path" ]; then
+        echo "Usage: empoweros-deploy quick <network> <path/Contract.sol> <ContractName> [args...]"
+        exit 1
+    fi
+
+    [ -z "$contract_name" ] && contract_name=$(basename "$contract_path" .sol)
+
+    SELECTED_NETWORK="$network"
+    SELECTED_RPC="${NETWORK_RPC[$network]}"
+    SELECTED_CHAIN="${NETWORK_CHAIN[$network]}"
+    CONTRACT_PATH="$contract_path"
+    CONTRACT_NAME="$contract_name"
+
+    shift 3 || true
+    CONSTRUCTOR_ARGS="$*"
+
+    # Use devnet default key for quick deploy
+    if [ "$network" = "devnet" ]; then
+        WALLET_FLAG="--private-key 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+    else
+        echo -ne "  ${CYAN}Private key:${NC} "
+        read -rs pk
+        echo ""
+        WALLET_FLAG="--private-key $pk"
+    fi
+
+    SELECTED_VERIFY_URL="${NETWORK_VERIFY_URL[$network]}"
+    review_and_deploy
+}
+
+# ── Main ─────────────────────────────────
+case "${1:-}" in
+    history)
+        cmd_history
+        ;;
+    quick)
+        shift
+        cmd_quick "$@"
+        ;;
+    help)
+        header
+        echo -e "  ${BOLD}Usage:${NC} empoweros-deploy [command]"
+        echo ""
+        echo -e "  ${BOLD}Commands:${NC}"
+        echo -e "    ${CYAN}(no args)${NC}      Interactive deploy wizard"
+        echo -e "    quick          Quick deploy: empoweros-deploy quick <net> <file> <name> [args]"
+        echo -e "    history        Show deployment history"
+        echo -e "    help           Show this help"
+        echo ""
+        echo -e "  ${BOLD}Supported Networks:${NC}"
+        for net in "${NETWORKS[@]}"; do
+            echo -e "    ${CYAN}$net${NC} - ${NETWORK_NAME[$net]} (chain ${NETWORK_CHAIN[$net]})"
+        done
+        echo ""
+        ;;
+    *)
+        # Interactive mode
+        select_network
+        select_contract
+        get_constructor_args
+        select_wallet
+        review_and_deploy
+        ;;
+esac

@@ -1,0 +1,14 @@
+# EmpowerOS
+.current_theme
+node_modules/
+studio/.cache/
+studio/.data/
+*.log
+
+# Private documents (NOT in public repo)
+empoweros-studio-patent.md
+/empoweros-studio-patent.md
+
+# OS
+.DS_Store
+Thumbs.db

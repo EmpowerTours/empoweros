@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ╔═══════════════════════════════════════╗
+# ║    EmpowerOS Connect                  ║
+# ║  SSH + tmux auto-attach from laptop   ║
+# ╚═══════════════════════════════════════╝
+
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+DIM='\033[2m'
+NC='\033[0m'
+
+CONFIG_FILE="$HOME/.empoweros/connect/config"
+SESSION_NAME="empoweros"
+
+mkdir -p "$(dirname "$CONFIG_FILE")"
+
+cmd_connect() {
+    local target="${1:-}"
+
+    if [ -z "$target" ] && [ -f "$CONFIG_FILE" ]; then
+        source "$CONFIG_FILE"
+        target="${DEFAULT_HOST:-}"
+    fi
+
+    if [ -z "$target" ]; then
+        echo -e "${RED}Usage: empoweros-connect <user@host>${NC}"
+        echo -e "${DIM}  Or set a default: empoweros-connect set <user@host>${NC}"
+        exit 1
+    fi
+
+    echo -e "${BLUE}[connect]${NC} Connecting to $target..."
+
+    # SSH in and attach/create tmux session
+    ssh -t "$target" "tmux attach -t $SESSION_NAME 2>/dev/null || tmux new -s $SESSION_NAME"
+}
+
+cmd_set() {
+    local host="${1:-}"
+    if [ -z "$host" ]; then
+        echo "Usage: empoweros-connect set <user@host>"
+        exit 1
+    fi
+
+    cat > "$CONFIG_FILE" << EOF
+DEFAULT_HOST="$host"
+EOF
+
+    echo -e "${GREEN}[connect]${NC} Default host set to: $host"
+}
+
+cmd_status() {
+    echo -e "${CYAN}${BOLD}  EmpowerOS Connect${NC}"
+    echo ""
+
+    if [ -f "$CONFIG_FILE" ]; then
+        source "$CONFIG_FILE"
+        echo -e "  ${BOLD}Default host:${NC} ${DEFAULT_HOST:-not set}"
+    else
+        echo -e "  ${DIM}No default host configured${NC}"
+        echo -e "  ${DIM}Run: empoweros-connect set <user@host>${NC}"
+    fi
+    echo ""
+}
+
+case "${1:-help}" in
+    set)     shift; cmd_set "$@" ;;
+    status)  cmd_status ;;
+    help|--help)
+        echo -e "${CYAN}${BOLD}empoweros-connect${NC} — SSH + tmux auto-attach"
+        echo ""
+        echo -e "  ${BOLD}Usage:${NC}"
+        echo -e "    empoweros-connect <user@host>   Connect and attach tmux"
+        echo -e "    empoweros-connect               Connect to default host"
+        echo -e "    empoweros-connect set <host>     Set default host"
+        echo -e "    empoweros-connect status         Show config"
+        echo ""
+        echo -e "  ${BOLD}What it does:${NC}"
+        echo -e "    SSH into your server and auto-attach to the"
+        echo -e "    EmpowerOS tmux session. If no session exists,"
+        echo -e "    it creates one."
+        echo ""
+        ;;
+    *)       cmd_connect "$@" ;;
+esac

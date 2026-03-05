@@ -1,0 +1,105 @@
+{
+  "tools": [
+    {
+      "name": "play_song",
+      "description": "Play a song by name or search query",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "Song name or search term" }
+        },
+        "required": ["query"]
+      }
+    },
+    {
+      "name": "make_beat",
+      "description": "Generate a beat pattern with specified style and BPM",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "style": { "type": "string", "description": "Beat style: trap, boom-bap, house, lo-fi, drum-n-bass" },
+          "bpm": { "type": "number", "description": "Beats per minute (60-200)" }
+        },
+        "required": ["style"]
+      }
+    },
+    {
+      "name": "set_effect",
+      "description": "Apply or adjust an audio effect",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "effect": { "type": "string", "description": "Effect name: reverb, delay, filter, distortion, chorus" },
+          "value": { "type": "number", "description": "Effect intensity 0.0-1.0" }
+        },
+        "required": ["effect", "value"]
+      }
+    },
+    {
+      "name": "load_sample",
+      "description": "Load a sample or kit onto the pads",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "Sample or kit name" },
+          "pad": { "type": "number", "description": "Pad number (1-12), omit for full kit" }
+        },
+        "required": ["name"]
+      }
+    },
+    {
+      "name": "check_balance",
+      "description": "Check the user's wallet balance",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "mint_nft",
+      "description": "Mint the current creation as a Music NFT",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string", "description": "Title for the NFT" },
+          "description": { "type": "string", "description": "Description" }
+        },
+        "required": ["title"]
+      }
+    },
+    {
+      "name": "start_karaoke",
+      "description": "Start karaoke mode with a song",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "song": { "type": "string", "description": "Song name to karaoke" }
+        },
+        "required": ["song"]
+      }
+    },
+    {
+      "name": "switch_mode",
+      "description": "Switch the device operating mode",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "mode": { "type": "string", "enum": ["producer", "dj", "karaoke", "ai", "live"], "description": "Device mode" }
+        },
+        "required": ["mode"]
+      }
+    },
+    {
+      "name": "set_volume",
+      "description": "Set the master or track volume",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "level": { "type": "number", "description": "Volume 0.0-1.0" },
+          "track": { "type": "string", "description": "Track name (omit for master)" }
+        },
+        "required": ["level"]
+      }
+    }
+  ]
+}

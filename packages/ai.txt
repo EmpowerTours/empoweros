@@ -1,0 +1,17 @@
+# EmpowerOS AI Packages
+# Installed via empoweros-ai-setup
+# Listed here for reference
+
+# Claude Code (npm)
+# - @anthropic-ai/claude-code
+
+# Ollama (install script)
+# - ollama
+# - deepseek-coder-v2:16b (default model)
+
+# aider (pip/pipx)
+# - aider-chat
+
+# System deps
+python
+python-pip

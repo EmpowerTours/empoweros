@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Update EmpowerOS to latest version
+# Usage: empoweros-update
+
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+NC='\033[0m'
+
+EMPOWEROS_DIR="${EMPOWEROS_DIR:-$HOME/.local/share/empoweros/repo}"
+
+if [ ! -d "$EMPOWEROS_DIR" ]; then
+    echo "EmpowerOS not found at $EMPOWEROS_DIR"
+    exit 1
+fi
+
+echo -e "${GREEN}[empoweros]${NC} Updating EmpowerOS (terminal-first dev toolkit)..."
+
+cd "$EMPOWEROS_DIR"
+
+# Pull latest
+if [ -d ".git" ]; then
+    old_version=$(cat version)
+    git pull --rebase
+    new_version=$(cat version)
+
+    if [ "$old_version" != "$new_version" ]; then
+        echo -e "${GREEN}[empoweros]${NC} Updated: $old_version → $new_version"
+    else
+        echo -e "${GREEN}[empoweros]${NC} Already up to date ($new_version)"
+    fi
+else
+    echo -e "${BLUE}[empoweros]${NC} Not a git repo, skipping pull"
+fi
+
+# Re-apply current theme
+CURRENT_THEME="empowerdark"
+if [ -f "$EMPOWEROS_DIR/.current_theme" ]; then
+    CURRENT_THEME=$(cat "$EMPOWEROS_DIR/.current_theme")
+fi
+
+echo -e "${GREEN}[empoweros]${NC} Re-applying theme: $CURRENT_THEME"
+bash "$EMPOWEROS_DIR/themes/engine.sh" "$CURRENT_THEME"
+
+echo -e "${GREEN}[empoweros]${NC} Update complete!"

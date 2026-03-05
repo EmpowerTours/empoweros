@@ -1,0 +1,46 @@
+# ╔═══════════════════════════════════════╗
+# ║       EmpowerOS Starship Prompt       ║
+# ╚═══════════════════════════════════════╝
+
+format = """
+[╭─](fg:#313244) $directory$git_branch$git_status$nodejs$rust$python$solidity$cmd_duration
+[╰─](fg:#313244) $character"""
+
+[character]
+success_symbol = "[❯](bold #89b4fa)"
+error_symbol = "[❯](bold #f38ba8)"
+
+[directory]
+style = "bold #89b4fa"
+truncation_length = 3
+truncate_to_repo = true
+format = "[$path]($style)[$read_only]($read_only_style) "
+
+[git_branch]
+style = "#cba6f7"
+format = "[$symbol$branch]($style) "
+symbol = " "
+
+[git_status]
+style = "#f9e2af"
+format = "[$all_status$ahead_behind]($style) "
+
+[nodejs]
+style = "#a6e3a1"
+format = "[$symbol$version]($style) "
+symbol = " "
+
+[rust]
+style = "#f38ba8"
+format = "[$symbol$version]($style) "
+symbol = " "
+
+[python]
+style = "#f9e2af"
+format = "[$symbol$version]($style) "
+symbol = " "
+
+[cmd_duration]
+style = "#6c7086"
+format = "[$duration]($style) "
+min_time = 2000

@@ -1,0 +1,21 @@
+# EmpowerOS Server Packages
+# Installed with: ./install.sh --server
+
+# SSH
+openssh-server
+
+# Firewall
+ufw
+
+# Intrusion prevention
+fail2ban
+
+# Memory optimization
+zram-tools
+
+# Process management
+supervisor
+
+# Monitoring
+iotop
+nethogs

@@ -1,0 +1,296 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ╔═══════════════════════════════════════╗
+# ║     EmpowerTours Hub                 ║
+# ║  Ecosystem funnel + quick actions    ║
+# ╚═══════════════════════════════════════╝
+
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+RED='\033[0;31m'
+YELLOW='\033[0;33m'
+CYAN='\033[0;36m'
+PURPLE='\033[0;35m'
+BOLD='\033[1m'
+DIM='\033[2m'
+NC='\033[0m'
+
+MONAD_RPC="https://rpc.monad.xyz"
+
+# Cross-platform open command
+open_url() {
+    local url="$1"
+    if command -v xdg-open &>/dev/null; then
+        xdg-open "$url" 2>/dev/null
+    elif command -v open &>/dev/null; then
+        open "$url" 2>/dev/null
+    elif command -v wslview &>/dev/null; then
+        wslview "$url" 2>/dev/null
+    else
+        echo "Open: $url"
+    fi
+}
+
+# ── Contract Addresses ───────────────────
+TURBO_COHORT="0xEae06514a0d3daf610cC0778B27f387018521Ab5"
+TURBO_GOVERNANCE="0x9e7A91D9F891373DD0846f443E4484EfA12c4899"
+AGENT_VAULT="0xfadC5f7eb9D06d9E11f2Ad1934F8CAFA15f9Fc3d"
+REMIX_DAW="0x6A0dA9A2025519d1E60dcAD7d7261f98fF897646"
+STUDIO_PAYMENTS="0xB571EFD27073C57Ea89ECDC2486f635044739e73"
+VIDEO_BG_PAYMENTS="0x8CAD2175b18F577CEE0730a84127789390A1d81B"
+INTENT_AUCTION="0x735054d42cf974930C68B490B212321DF2154C59"
+
+# ── Helpers ──────────────────────────────
+cast_call() {
+    local to="$1" sig="$2"
+    local foundry_cast="${FOUNDRY_BIN:-$HOME/.foundry/bin}/cast"
+    "$foundry_cast" call "$to" "$sig" --rpc-url "$MONAD_RPC" 2>/dev/null || echo "error"
+}
+
+hex_to_dec() {
+    python3 -c "print(int('$1', 16))" 2>/dev/null || echo "0"
+}
+
+wei_to_ether() {
+    python3 -c "print(f'{int(\"$1\", 16) / 1e18:.4f}')" 2>/dev/null || echo "0"
+}
+
+header() {
+    echo -e "${CYAN}"
+    echo "  ╔═══════════════════════════════════════════════════════╗"
+    echo "  ║              EmpowerTours Hub                         ║"
+    echo "  ║    Your gateway to the EmpowerTours ecosystem         ║"
+    echo "  ╚═══════════════════════════════════════════════════════╝"
+    echo -e "${NC}"
+}
+
+# ── Dashboard ────────────────────────────
+cmd_dashboard() {
+    header
+
+    echo -e "  ${BOLD}${PURPLE}TURBO Accelerator${NC}"
+    echo -e "  ${DIM}Learn, build, earn in 52-week cohorts${NC}"
+    echo -e "  ${DIM}Contract: $TURBO_COHORT${NC}"
+    echo ""
+
+    echo -e "  ${BOLD}${BLUE}AgentVault${NC}"
+    echo -e "  ${DIM}AI copy-trading vaults with 8 agent personalities${NC}"
+    echo -e "  ${DIM}Contract: $AGENT_VAULT${NC}"
+    echo ""
+
+    echo -e "  ${BOLD}${GREEN}EmpowerStudio${NC}"
+    echo -e "  ${DIM}AI music production + RemixDAW${NC}"
+    echo -e "  ${DIM}DAW: $REMIX_DAW${NC}"
+    echo -e "  ${DIM}Payments: $STUDIO_PAYMENTS${NC}"
+    echo ""
+
+    echo -e "  ${BOLD}${YELLOW}Video Backgrounds${NC}"
+    echo -e "  ${DIM}AI-generated video backgrounds${NC}"
+    echo -e "  ${DIM}Contract: $VIDEO_BG_PAYMENTS${NC}"
+    echo ""
+
+    echo -e "  ${BOLD}${RED}Intent Auction${NC}"
+    echo -e "  ${DIM}MEV-aware intent matching${NC}"
+    echo -e "  ${DIM}Contract: $INTENT_AUCTION${NC}"
+    echo ""
+
+    divider
+    echo ""
+    echo -e "  ${BOLD}Quick Actions:${NC}"
+    echo -e "    ${CYAN}[1]${NC} Open EmpowerTours.xyz"
+    echo -e "    ${CYAN}[2]${NC} Open TURBO Dashboard"
+    echo -e "    ${CYAN}[3]${NC} Open AgentVault"
+    echo -e "    ${CYAN}[4]${NC} Open EmpowerStudio"
+    echo -e "    ${CYAN}[5]${NC} Deploy contract to Monad"
+    echo -e "    ${CYAN}[6]${NC} Start local devnet"
+    echo -e "    ${CYAN}[7]${NC} View wallet"
+    echo -e "    ${CYAN}[q]${NC} Quit"
+    echo ""
+    echo -ne "  ${CYAN}Select:${NC} "
+    read -r choice
+
+    case "$choice" in
+        1) open_url "https://empowertours.xyz" ;;
+        2) open_url "https://empowertours.xyz/turbo" ;;
+        3) open_url "https://empowertours.xyz/vaults" ;;
+        4) open_url "https://empowertours.xyz/studio" ;;
+        5) empoweros-deploy ;;
+        6) empoweros-devnet start ;;
+        7) empoweros-wallet status ;;
+        q|Q) exit 0 ;;
+    esac
+}
+
+divider() {
+    echo -e "  ${DIM}─────────────────────────────────────────────────────${NC}"
+}
+
+# ── Contract Status ──────────────────────
+cmd_contracts() {
+    header
+    echo -e "  ${BOLD}Deployed Contracts (Monad Mainnet)${NC}\n"
+
+    printf "  ${BOLD}%-25s %-44s %s${NC}\n" "Contract" "Address" "Chain"
+    divider
+
+    local contracts=(
+        "TurboCohortV6|$TURBO_COHORT|143"
+        "TurboGovernance|$TURBO_GOVERNANCE|143"
+        "AgentVault|$AGENT_VAULT|143"
+        "RemixDAWV2|$REMIX_DAW|143"
+        "StudioPaymentsV2|$STUDIO_PAYMENTS|143"
+        "VideoBgPayments|$VIDEO_BG_PAYMENTS|143"
+        "IntentAuction|$INTENT_AUCTION|143"
+    )
+
+    for entry in "${contracts[@]}"; do
+        IFS='|' read -r name addr chain <<< "$entry"
+        printf "  ${GREEN}%-25s${NC} ${DIM}%s${NC} %s\n" "$name" "$addr" "$chain"
+    done
+    echo ""
+}
+
+# ── Waybar Module ────────────────────────
+cmd_waybar() {
+    # Show ecosystem health indicator
+    echo '{"text": " Hub", "class": "active", "tooltip": "EmpowerTours Ecosystem | Click to open hub"}'
+}
+
+# ── Scaffold New Project ─────────────────
+cmd_scaffold() {
+    local name="${1:-my-empowertours-app}"
+    local dir="$HOME/projects/$name"
+
+    if [ -d "$dir" ]; then
+        echo -e "${RED}Directory already exists: $dir${NC}"
+        exit 1
+    fi
+
+    echo -e "${BLUE}Scaffolding EmpowerTours project: $name${NC}"
+    mkdir -p "$dir/src" "$dir/test" "$dir/script"
+
+    # foundry.toml
+    cat > "$dir/foundry.toml" << 'EOF'
+[profile.default]
+src = "src"
+out = "out"
+libs = ["lib"]
+optimizer = true
+optimizer_runs = 200
+solc_version = "0.8.20"
+
+[profile.monad]
+eth_rpc_url = "https://rpc.monad.xyz"
+chain_id = 143
+via_ir = false
+
+[fmt]
+line_length = 120
+tab_width = 4
+bracket_spacing = true
+EOF
+
+    # .env template
+    cat > "$dir/.env.example" << 'EOF'
+DEPLOYER_PRIVATE_KEY=
+MONADSCAN_API_KEY=
+MONAD_RPC_URL=https://rpc.monad.xyz
+EOF
+
+    # .gitignore
+    cat > "$dir/.gitignore" << 'EOF'
+/out/
+/cache/
+/.env
+/broadcast/
+EOF
+
+    # Sample contract
+    cat > "$dir/src/MyContract.sol" << 'EOF'
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+contract MyContract {
+    address public owner;
+
+    event Initialized(address indexed owner);
+
+    constructor() {
+        owner = msg.sender;
+        emit Initialized(msg.sender);
+    }
+}
+EOF
+
+    # Sample test
+    cat > "$dir/test/MyContract.t.sol" << 'EOF'
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import "forge-std/Test.sol";
+import "../src/MyContract.sol";
+
+contract MyContractTest is Test {
+    MyContract public c;
+
+    function setUp() public {
+        c = new MyContract();
+    }
+
+    function test_owner() public view {
+        assertEq(c.owner(), address(this));
+    }
+}
+EOF
+
+    # Deploy script
+    cat > "$dir/script/Deploy.s.sol" << 'EOF'
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import "forge-std/Script.sol";
+import "../src/MyContract.sol";
+
+contract DeployScript is Script {
+    function run() external {
+        vm.startBroadcast();
+        new MyContract();
+        vm.stopBroadcast();
+    }
+}
+EOF
+
+    # Init forge
+    cd "$dir"
+    "${FOUNDRY_BIN:-$HOME/.foundry/bin}/forge" install foundry-rs/forge-std --no-commit 2>/dev/null || true
+
+    echo -e "${GREEN}${BOLD}Project scaffolded: $dir${NC}"
+    echo ""
+    echo -e "  cd $dir"
+    echo -e "  forge build"
+    echo -e "  forge test"
+    echo -e "  empoweros-deploy"
+}
+
+# ── Main ─────────────────────────────────
+case "${1:-dashboard}" in
+    dashboard)  cmd_dashboard ;;
+    contracts)  cmd_contracts ;;
+    scaffold)   shift; cmd_scaffold "$@" ;;
+    waybar)     cmd_waybar ;;
+    help)
+        header
+        echo -e "  ${BOLD}Usage:${NC} empoweros-hub <command>"
+        echo ""
+        echo -e "  ${BOLD}Commands:${NC}"
+        echo -e "    dashboard      Interactive ecosystem hub"
+        echo -e "    contracts      List all deployed contracts"
+        echo -e "    scaffold [name] Create new EmpowerTours project"
+        echo -e "    waybar         JSON output for Waybar module"
+        echo ""
+        ;;
+    *)
+        cmd_dashboard
+        ;;
+esac

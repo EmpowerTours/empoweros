@@ -1,0 +1,41 @@
+# EmpowerOS Core Packages — Terminal-First Dev Toolkit
+# These are the base packages for all install modes.
+# Package names are canonical (apt); platform.sh maps to brew/pacman/dnf.
+
+# Terminal multiplexer
+tmux
+
+# Shell prompt
+starship
+
+# Editor
+neovim
+
+# Search/Navigation
+fzf
+ripgrep
+fd-find
+bat
+eza
+
+# System tools
+jq
+htop
+curl
+wget
+unzip
+git
+
+# Media (radio)
+mpv
+
+# Shell
+bash-completion
+zsh
+
+# Fonts (terminal)
+fonts-jetbrains-mono
+
+# Python (for scripting)
+python3
+python3-pip

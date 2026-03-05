@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# EmpowerOS tmux status bar widget
+# Outputs plain text for tmux status-right
+
+WALLET_CONFIG="$HOME/.empoweros/wallet/config"
+DEVNET_PID="$HOME/.empoweros/devnet/anvil.pid"
+RADIO_PID="$HOME/.empoweros/radio/player.pid"
+STUDIO_PID="$HOME/.empoweros/studio/server.pid"
+
+parts=()
+
+# Wallet
+if [ -f "$WALLET_CONFIG" ]; then
+    source "$WALLET_CONFIG" 2>/dev/null
+    if [ -n "${WATCH_ADDRESS:-}" ]; then
+        short="${WATCH_ADDRESS:0:6}..${WATCH_ADDRESS: -4}"
+        parts+=("#[fg=#a6e3a1]$short")
+    fi
+fi
+
+# Devnet
+if [ -f "$DEVNET_PID" ] && kill -0 "$(cat "$DEVNET_PID" 2>/dev/null)" 2>/dev/null; then
+    parts+=("#[fg=#f9e2af]devnet")
+else
+    parts+=("#[fg=#6c7086]devnet")
+fi
+
+# Radio
+if [ -f "$RADIO_PID" ] && kill -0 "$(cat "$RADIO_PID" 2>/dev/null)" 2>/dev/null; then
+    parts+=("#[fg=#f38ba8]radio")
+else
+    parts+=("#[fg=#6c7086]radio")
+fi
+
+# Studio
+if [ -f "$STUDIO_PID" ] && kill -0 "$(cat "$STUDIO_PID" 2>/dev/null)" 2>/dev/null; then
+    parts+=("#[fg=#cba6f7]studio")
+else
+    parts+=("#[fg=#6c7086]studio")
+fi
+
+# Join with separator
+IFS='#[fg=#6c7086]│'
+echo "${parts[*]}"

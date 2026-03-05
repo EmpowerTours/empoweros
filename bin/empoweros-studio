@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ╔═══════════════════════════════════════╗
+# ║    EmpowerOS Studio                   ║
+# ║  Audio/Voice AI engine control        ║
+# ╚═══════════════════════════════════════╝
+
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+BLUE='\033[0;34m'
+YELLOW='\033[0;33m'
+CYAN='\033[0;36m'
+PURPLE='\033[0;35m'
+BOLD='\033[1m'
+DIM='\033[2m'
+NC='\033[0m'
+
+EMPOWEROS_DIR="${EMPOWEROS_DIR:-$HOME/.local/share/empoweros/repo}"
+STUDIO_DIR="$EMPOWEROS_DIR/studio"
+PID_DIR="$HOME/.empoweros/studio"
+LOG_DIR="$PID_DIR/logs"
+
+mkdir -p "$PID_DIR" "$LOG_DIR"
+
+log() { echo -e "${GREEN}[studio]${NC} $1"; }
+warn() { echo -e "${RED}[studio]${NC} $1"; }
+
+is_running() {
+    local name="$1"
+    local pid_file="$PID_DIR/${name}.pid"
+    [ -f "$pid_file" ] && kill -0 "$(cat "$pid_file")" 2>/dev/null
+}
+
+start_service() {
+    local name="$1"
+    local script="$2"
+    local port="$3"
+
+    if is_running "$name"; then
+        echo -e "  ${GREEN}*${NC} $name: already running"
+        return 0
+    fi
+
+    echo -ne "  ${BLUE}>${NC} Starting $name (port $port)... "
+    node "$script" > "$LOG_DIR/${name}.log" 2>&1 &
+    echo "$!" > "$PID_DIR/${name}.pid"
+    sleep 0.5
+
+    if is_running "$name"; then
+        echo -e "${GREEN}OK${NC}"
+    else
+        echo -e "${RED}FAILED${NC}"
+        echo -e "  ${DIM}Check: $LOG_DIR/${name}.log${NC}"
+    fi
+}
+
+cmd_start() {
+    if ! command -v node &>/dev/null; then
+        warn "Node.js not found. Install with: empoweros-web3-setup"
+        exit 1
+    fi
+
+    if [ ! -d "$STUDIO_DIR" ]; then
+        warn "Studio directory not found at $STUDIO_DIR"
+        warn "Run: ./install.sh --studio"
+        exit 1
+    fi
+
+    # Check if node_modules exist
+    if [ ! -d "$STUDIO_DIR/node_modules" ]; then
+        log "Installing studio dependencies..."
+        cd "$STUDIO_DIR" && npm install --production 2>/dev/null || {
+            warn "npm install failed. Check $STUDIO_DIR/package.json"
+            exit 1
+        }
+    fi
+
+    echo -e "${PURPLE}${BOLD}"
+    echo "  ======================================="
+    echo "         EmpowerOS STUDIO                "
+    echo "  ======================================="
+    echo -e "${NC}"
+    echo ""
+
+    start_service "device-api" "$STUDIO_DIR/device-api.js" 3000
+    start_service "voice-server" "$STUDIO_DIR/voice-server.js" 3001
+    start_service "audio-engine" "$STUDIO_DIR/audio-engine.js" 3002
+    start_service "karaoke-engine" "$STUDIO_DIR/karaoke-engine.js" 3003
+
+    echo ""
+    log "Studio server running!"
+    echo ""
+    echo -e "  ${BOLD}Endpoints:${NC}"
+    echo -e "    Device API:    ws://localhost:3000"
+    echo -e "    Voice AI:      ws://localhost:3001"
+    echo -e "    Audio Engine:  ws://localhost:3002"
+    echo -e "    Karaoke:       ws://localhost:3003"
+    echo ""
+
+    # Write combined PID for services manager
+    echo "$$" > "$PID_DIR/server.pid"
+}
+
+cmd_stop() {
+    local services=("device-api" "voice-server" "audio-engine" "karaoke-engine")
+
+    for svc in "${services[@]}"; do
+        local pid_file="$PID_DIR/${svc}.pid"
+        if [ -f "$pid_file" ]; then
+            kill "$(cat "$pid_file")" 2>/dev/null || true
+            rm -f "$pid_file"
+            echo -e "  ${GREEN}*${NC} Stopped $svc"
+        fi
+    done
+
+    rm -f "$PID_DIR/server.pid"
+    log "Studio stopped"
+}
+
+cmd_status() {
+    echo -e "${PURPLE}${BOLD}  EmpowerOS STUDIO Status${NC}"
+    echo ""
+
+    local services=("device-api:3000" "voice-server:3001" "audio-engine:3002" "karaoke-engine:3003")
+
+    for entry in "${services[@]}"; do
+        IFS=':' read -r name port <<< "$entry"
+        if is_running "$name"; then
+            local pid
+            pid=$(cat "$PID_DIR/${name}.pid" 2>/dev/null)
+            echo -e "  ${GREEN}*${NC} ${BOLD}$name${NC}: ${GREEN}running${NC} (PID $pid, port $port)"
+        else
+            echo -e "  ${DIM}o${NC} ${BOLD}$name${NC}: stopped (port $port)"
+        fi
+    done
+    echo ""
+}
+
+cmd_logs() {
+    local service="${1:-}"
+    if [ -n "$service" ] && [ -f "$LOG_DIR/${service}.log" ]; then
+        tail -f "$LOG_DIR/${service}.log"
+    else
+        echo -e "  ${BOLD}Available logs:${NC}"
+        for log_file in "$LOG_DIR"/*.log; do
+            [ -f "$log_file" ] && echo "    $(basename "$log_file" .log)"
+        done
+        echo ""
+        echo "  Usage: empoweros-studio logs <service>"
+    fi
+}
+
+cmd_tmux() {
+    if is_running "device-api"; then
+        echo "studio:on"
+    else
+        echo "studio:off"
+    fi
+}
+
+case "${1:-help}" in
+    start)   cmd_start ;;
+    stop)    cmd_stop ;;
+    restart) cmd_stop; sleep 1; cmd_start ;;
+    status)  cmd_status ;;
+    logs)    cmd_logs "${2:-}" ;;
+    tmux)    cmd_tmux ;;
+    help|*)
+        echo -e "${PURPLE}${BOLD}empoweros-studio${NC} — Audio/Voice AI engine"
+        echo ""
+        echo -e "  ${BOLD}Usage:${NC} empoweros-studio <command>"
+        echo ""
+        echo -e "  ${BOLD}Commands:${NC}"
+        echo -e "    start        Start all studio services"
+        echo -e "    stop         Stop all studio services"
+        echo -e "    restart      Restart all services"
+        echo -e "    status       Show service status"
+        echo -e "    logs [svc]   Tail service logs"
+        echo -e "    tmux         Plain-text output for tmux"
+        echo ""
+        echo -e "  ${BOLD}Services:${NC}"
+        echo -e "    device-api      WebSocket for hardware (port 3000)"
+        echo -e "    voice-server    Whisper + Claude + TTS (port 3001)"
+        echo -e "    audio-engine    Synthesis + effects + DJ (port 3002)"
+        echo -e "    karaoke-engine  Vocal isolation + lyrics (port 3003)"
+        echo ""
+        ;;
+esac

@@ -1,0 +1,7 @@
+# EmpowerOS STUDIO Wake Words
+# One phrase per line. Case-insensitive matching.
+hey empower
+hey studio
+ok studio
+empower listen
+studio

@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ╔═══════════════════════════════════════╗
+# ║    EmpowerOS Wallet Dashboard        ║
+# ║  Waybar widget + CLI balance check   ║
+# ╚═══════════════════════════════════════╝
+
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+YELLOW='\033[0;33m'
+BOLD='\033[1m'
+DIM='\033[2m'
+NC='\033[0m'
+
+WALLET_DIR="$HOME/.empoweros/wallet"
+WALLET_CONFIG="$WALLET_DIR/config"
+CACHE_FILE="$WALLET_DIR/cache.json"
+MONAD_RPC="https://rpc.monad.xyz"
+
+mkdir -p "$WALLET_DIR"
+
+# ── Config ───────────────────────────────
+load_config() {
+    WATCH_ADDRESS=""
+    if [ -f "$WALLET_CONFIG" ]; then
+        source "$WALLET_CONFIG"
+    fi
+}
+
+save_config() {
+    cat > "$WALLET_CONFIG" << EOF
+WATCH_ADDRESS="$WATCH_ADDRESS"
+EOF
+}
+
+# ── RPC Helpers ──────────────────────────
+get_balance() {
+    local addr="$1"
+    local rpc="${2:-$MONAD_RPC}"
+    local raw
+    raw=$(curl -s --max-time 5 -X POST "$rpc" \
+        -H "Content-Type: application/json" \
+        -d "{\"jsonrpc\":\"2.0\",\"method\":\"eth_getBalance\",\"params\":[\"$addr\",\"latest\"],\"id\":1}" 2>/dev/null)
+    python3 -c "
+import json
+r = json.loads('''$raw''')
+bal = int(r.get('result','0x0'), 16) / 1e18
+print(f'{bal:.4f}')
+" 2>/dev/null || echo "0"
+}
+
+get_gas_price() {
+    local rpc="${1:-$MONAD_RPC}"
+    local raw
+    raw=$(curl -s --max-time 5 -X POST "$rpc" \
+        -H "Content-Type: application/json" \
+        -d '{"jsonrpc":"2.0","method":"eth_gasPrice","params":[],"id":1}' 2>/dev/null)
+    python3 -c "
+import json
+r = json.loads('''$raw''')
+gwei = int(r.get('result','0x0'), 16) / 1e9
+print(f'{gwei:.1f}')
+" 2>/dev/null || echo "0"
+}
+
+get_tx_count() {
+    local addr="$1"
+    local rpc="${2:-$MONAD_RPC}"
+    local raw
+    raw=$(curl -s --max-time 5 -X POST "$rpc" \
+        -H "Content-Type: application/json" \
+        -d "{\"jsonrpc\":\"2.0\",\"method\":\"eth_getTransactionCount\",\"params\":[\"$addr\",\"latest\"],\"id\":1}" 2>/dev/null)
+    python3 -c "
+import json
+r = json.loads('''$raw''')
+print(int(r.get('result','0x0'), 16))
+" 2>/dev/null || echo "0"
+}
+
+# ── Waybar Output ────────────────────────
+cmd_waybar() {
+    load_config
+
+    if [ -z "$WATCH_ADDRESS" ]; then
+        echo '{"text": " --", "class": "inactive", "tooltip": "No wallet configured. Run: empoweros-wallet set <address>"}'
+        return
+    fi
+
+    local bal gas
+    bal=$(get_balance "$WATCH_ADDRESS")
+    gas=$(get_gas_price)
+
+    # Truncate balance for display
+    local short_bal
+    short_bal=$(python3 -c "print(f'{float($bal):.2f}')" 2>/dev/null || echo "$bal")
+
+    local addr_short="${WATCH_ADDRESS:0:6}...${WATCH_ADDRESS: -4}"
+
+    # Cache for tooltip
+    echo "{\"bal\":\"$bal\",\"gas\":\"$gas\",\"addr\":\"$WATCH_ADDRESS\",\"time\":\"$(date +%s)\"}" > "$CACHE_FILE"
+
+    echo "{\"text\": \" $short_bal MON\", \"class\": \"active\", \"tooltip\": \"$addr_short | $bal MON | Gas: ${gas} gwei\"}"
+}
+
+# ── CLI Commands ─────────────────────────
+cmd_set() {
+    local addr="${1:-}"
+    if [ -z "$addr" ]; then
+        echo "Usage: empoweros-wallet set <address>"
+        exit 1
+    fi
+    WATCH_ADDRESS="$addr"
+    save_config
+    echo -e "${GREEN}Watching wallet: $addr${NC}"
+}
+
+cmd_status() {
+    load_config
+
+    echo -e "${CYAN}"
+    echo "  ╔═══════════════════════════════════════╗"
+    echo "  ║       EmpowerOS Wallet                ║"
+    echo "  ╚═══════════════════════════════════════╝"
+    echo -e "${NC}"
+
+    if [ -z "$WATCH_ADDRESS" ]; then
+        echo -e "  ${YELLOW}No wallet configured${NC}"
+        echo -e "  Run: empoweros-wallet set <address>"
+        return
+    fi
+
+    local bal gas nonce
+    bal=$(get_balance "$WATCH_ADDRESS")
+    gas=$(get_gas_price)
+    nonce=$(get_tx_count "$WATCH_ADDRESS")
+
+    echo -e "  ${BOLD}Address:${NC}      $WATCH_ADDRESS"
+    echo -e "  ${BOLD}Balance:${NC}      ${GREEN}$bal MON${NC}"
+    echo -e "  ${BOLD}Gas Price:${NC}    ${YELLOW}${gas} gwei${NC}"
+    echo -e "  ${BOLD}Tx Count:${NC}     $nonce"
+    echo -e "  ${BOLD}Network:${NC}      Monad Mainnet (143)"
+    echo ""
+
+    # Check devnet too
+    if [ -f "$HOME/.empoweros/devnet/anvil.pid" ] && kill -0 "$(cat "$HOME/.empoweros/devnet/anvil.pid" 2>/dev/null)" 2>/dev/null; then
+        local dev_bal
+        dev_bal=$(get_balance "$WATCH_ADDRESS" "http://localhost:8545")
+        echo -e "  ${DIM}Devnet balance: $dev_bal MON${NC}"
+    fi
+}
+
+cmd_gas() {
+    local gas
+    gas=$(get_gas_price)
+    echo -e "  ${YELLOW}Gas Price:${NC} ${gas} gwei"
+}
+
+# ── tmux Output ─────────────────────────
+cmd_tmux() {
+    load_config
+    if [ -z "$WATCH_ADDRESS" ]; then
+        echo "wallet:--"
+        return
+    fi
+    local bal
+    bal=$(get_balance "$WATCH_ADDRESS")
+    local short_bal
+    short_bal=$(python3 -c "print(f'{float($bal):.2f}')" 2>/dev/null || echo "$bal")
+    echo "wallet:${short_bal}MON"
+}
+
+# ── Main ─────────────────────────────────
+case "${1:-help}" in
+    waybar)  cmd_waybar ;;
+    set)     shift; cmd_set "$@" ;;
+    status)  cmd_status ;;
+    gas)     cmd_gas ;;
+    tmux)    cmd_tmux ;;
+    help|*)
+        echo -e "${CYAN}"
+        echo "  ╔═══════════════════════════════════════╗"
+        echo "  ║       EmpowerOS Wallet                ║"
+        echo "  ╚═══════════════════════════════════════╝"
+        echo -e "${NC}"
+        echo -e "  ${BOLD}Usage:${NC} empoweros-wallet <command>"
+        echo ""
+        echo -e "  ${BOLD}Commands:${NC}"
+        echo -e "    set <addr>   Set wallet address to watch"
+        echo -e "    status       Show full wallet dashboard"
+        echo -e "    gas          Show current gas price"
+        echo -e "    tmux         Plain-text output for tmux status bar"
+        echo -e "    waybar       JSON output for Waybar module"
+        echo ""
+        ;;
+esac
